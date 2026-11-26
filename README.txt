@@ -1,0 +1,1 @@
+Open standalone.html directly, or keep index.html, styles.css and app.js together and open index.html. Tasks and notes are stored as JSON in browser localStorage; no separate data file or server is required. Keep using the same file path and browser to retain tasks. Fourth semester dates are tentative.
