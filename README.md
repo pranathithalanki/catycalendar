@@ -14,7 +14,7 @@ New public requests are pending and hold no capacity. Acceptance is shown in the
 - The frontend uses plain HTML, CSS and JavaScript. Supabase Auth signs in the owner and Supabase row-level security protects private tables and writes.
 - Vercel Functions expose public connection configuration and the workload API. The workload API publishes a fixed projection and calls a restricted Supabase function to validate and record anonymous requests. The service key stays on the server.
 - PostgreSQL stores availability in `availability_days`, membership in `calendar_members`, work and checklist entries in `tasks`, and private notes in `monthly_notes`. `calendar_public_submissions` records recent request fingerprints and quotas. The email queue and alert-state tables track scheduled work and deduplication.
-- Supabase Cron calls the secured Vercel email endpoint. The endpoint calculates risks, places new messages in the database queue, and sends claimed messages through Resend to the configured owner address. Follow [EMAIL-SETUP.md](EMAIL-SETUP.md) to enable it.
+- Supabase Cron calls the secured Vercel email endpoint. The endpoint queues new deadline risks and delivers them through Resend. Monday summaries are paused by default. Production teammate alerts for shared tasks can be enabled separately. Follow [EMAIL-SETUP.md](EMAIL-SETUP.md) to enable it.
 
 ## Scheduling and privacy
 

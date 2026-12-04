@@ -23,7 +23,7 @@ The public write endpoint requires JSON, caps the body at 4 KiB, validates its f
 
 Store server credentials in ignored `.env.local`, Vercel Environment Variables, or Supabase Vault for Cron. The Vercel server helper lives under `api/` with an underscore prefix. SQL, local environment files and test fixtures are excluded from Vercel uploads. Verify these routes before release. [Vercel Function utility files](https://vercel.com/docs/functions/configuring-functions/advanced-configuration)
 
-Owner test email requires a valid owner session. Scheduled email requires the configured bearer secret and explicit enablement. Both send to `CATY_EMAIL_TO` only. Alert state suppresses repeats while the same risk stays active. Queue claims and Resend idempotency keys guard retries. Keep Vault readable only by trusted database administrators.
+Owner test email requires a valid owner session. Scheduled email requires the configured bearer secret and explicit enablement. Test messages, non-production runs and Monday summaries go only to `CATY_EMAIL_TO`. Production teammate delivery requires explicit enablement and configured addresses that match confirmed, active teammate memberships. Those recipients receive individual messages about shared work only. Alert state suppresses repeats while the same risk stays active. Queue claims and Resend idempotency keys guard retries. Keep Vault readable only by trusted database administrators.
 
 ## Preview checks
 

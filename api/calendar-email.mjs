@@ -1,4 +1,4 @@
-import {timingSafeEqual} from 'node:crypto';
+import {createHash, timingSafeEqual} from 'node:crypto';
 import {api, database, rpc, setting} from './_supabase-server.mjs';
 import {addDays, describeFeasibility, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart} from '../capacity.mjs';
 
@@ -52,18 +52,10 @@ export function summarize(snapshot, today, weeklyCommitment) {
     .sort((a, b) => a.deadline.localeCompare(b.deadline))
     .map(task => task.deadline + '  ' + oneLine(task.task_text) + ' · ' +
       formatEffort(task.remaining_minutes) + ' remaining');
-  const risks = {};
+  const risks = deadlineRisks(accepted, details, task => task.task_text);
   if (week.length && total < weeklyCommitment) {
     risks['week-' + start] = 'Week of ' + start + ' has ' + formatEffort(total) +
       ' of availability against a ' + formatEffort(weeklyCommitment) + ' weekly commitment.';
-  }
-  for (const task of accepted) {
-    const feasibility = details.get(task.id);
-    if (feasibility.shortfall > 0) {
-      risks['task-' + task.id] = 'Due ' + task.deadline + ' — ' +
-        oneLine(task.task_text) + ' — ' + formatEffort(feasibility.required) + ' remaining — ' +
-        describeFeasibility(feasibility);
-    }
   }
   return {start, risks, text: [
     'CatyCalendar availability for ' + start + ' through ' + end + ' (IST)', '',
@@ -79,6 +71,20 @@ function oneLine(text) {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+function deadlineRisks(accepted, details, titleFor) {
+  const risks = {};
+  for (const task of accepted) {
+    const title = titleFor(task);
+    const feasibility = details.get(task.id);
+    if (title && feasibility.shortfall > 0) {
+      risks['task-' + task.id] = 'Due ' + task.deadline + ' — ' +
+        oneLine(title) + ' — ' + formatEffort(feasibility.required) + ' remaining — ' +
+        describeFeasibility(feasibility);
+    }
+  }
+  return risks;
+}
+
 function weeklyDue(now) {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Kolkata', weekday: 'short', hour: 'numeric', hourCycle: 'h23'
@@ -87,15 +93,17 @@ function weeklyDue(now) {
     Number(parts.find(part => part.type === 'hour').value) >= 9;
 }
 
-async function sendQueued(db, scope, ownerEmail, limit) {
+const alertSubject = 'CatyCalendar capacity alert';
+
+async function sendQueued(db, scope, recipient, accepts, limit) {
   const resendKey = setting('CATY_RESEND_API_KEY');
   let sent = 0;
   for (let i = 0; i < limit; i++) {
     const [mail] = await rpc(db, 'claim_calendar_email', {mail_scope: scope});
     if (!mail) break;
     // A queued message must still match the current recipient configuration.
-    if (mail.payload.to.length !== 1 || mail.payload.to[0] !== ownerEmail ||
-        mail.payload.cc?.length || mail.payload.bcc?.length) {
+    if (!Array.isArray(mail.payload.to) || mail.payload.to.length !== 1 || mail.payload.to[0] !== recipient ||
+        mail.payload.cc?.length || mail.payload.bcc?.length || !accepts(mail.payload)) {
       await db('/rest/v1/calendar_email_queue?id=eq.' + mail.id, {method: 'PATCH', body: {payload: null}});
       continue;
     }
@@ -111,6 +119,32 @@ async function sendQueued(db, scope, ownerEmail, limit) {
     sent++;
   }
   return sent;
+}
+
+async function sendTeamAlerts(db, snapshot, from, ownerEmail, availabilityLink) {
+  const allowed = new Set(snapshot.recipients ?? []);
+  const recipients = [...new Set((process.env.CATY_DEADLINE_ALERT_RECIPIENTS ?? '').split(',')
+    .filter(value => value.trim()).map(emailAddress))]
+    .filter(address => address !== ownerEmail && allowed.has(address));
+  if (!recipients.length) return;
+  const shared = await rpc(db, 'calendar_workload_snapshot');
+  const accepted = shared.tasks.filter(task => task.status === 'accepted');
+  const {details} = planCapacity(shared.availability, accepted, todayInCalendar(new Date(shared.observed_at)));
+  const sharedRisks = deadlineRisks(accepted, details, task => task.title);
+  const currentLines = new Set(Object.values(sharedRisks));
+  for (const recipient of recipients) {
+    const scope = 'production-deadline-' + createHash('sha256').update(recipient).digest('hex');
+    await rpc(db, 'queue_calendar_email', {
+      mail_scope: scope, weekly_key: null, weekly_mail: null, observed: shared.observed_at,
+      risks: sharedRisks, alert_mail: {from, to: [recipient], subject: alertSubject}, alert_links: availabilityLink
+    });
+    await sendQueued(db, scope, recipient, payload => {
+      if (payload.subject !== alertSubject || typeof payload.text !== 'string') return false;
+      const suffix = '\n\n' + availabilityLink;
+      return payload.text.endsWith(suffix) &&
+        payload.text.slice(0, -suffix.length).split('\n').every(line => currentLines.has(line));
+    }, 1);
+  }
 }
 
 async function runEmail(db, test) {
@@ -129,17 +163,25 @@ async function runEmail(db, test) {
   const snapshot = await rpc(db, 'calendar_email_snapshot');
   const summary = summarize(snapshot, todayInCalendar(new Date(snapshot.observed_at)), commitment);
   const base = {from, to: [ownerEmail]};
-  const weeklyMail = test || weeklyDue(new Date(snapshot.observed_at)) ? {
+  const weeklyEnabled = process.env.CATY_EMAIL_WEEKLY_SUMMARY === 'on';
+  const weeklyMail = test || (weeklyEnabled && weeklyDue(new Date(snapshot.observed_at))) ? {
     ...base,
     subject: (test ? '[Test] ' : '') + 'CatyCalendar availability for the week of ' + summary.start,
     text: summary.text + '\n\n' + availabilityLink
   } : null;
 
+  const risks = weeklyEnabled ? summary.risks :
+    Object.fromEntries(Object.entries(summary.risks).filter(([key]) => key.startsWith('task-')));
   await rpc(db, 'queue_calendar_email', {
     mail_scope: scope, weekly_key: 'week-' + summary.start, weekly_mail: weeklyMail, observed: snapshot.observed_at,
-    risks: test ? {} : summary.risks, alert_mail: {...base, subject: 'CatyCalendar capacity alert'}, alert_links: availabilityLink
+    risks: test ? {} : risks, alert_mail: {...base, subject: alertSubject}, alert_links: availabilityLink
   });
-  return sendQueued(db, scope, ownerEmail, test ? 1 : 2);
+  const sent = await sendQueued(db, scope, ownerEmail, payload =>
+    test || weeklyEnabled || payload.subject === alertSubject, test ? 1 : 2);
+  if (!test && production && process.env.CATY_DEADLINE_ALERT_MODE === 'team') {
+    await sendTeamAlerts(db, snapshot, from, ownerEmail, availabilityLink);
+  }
+  return sent;
 }
 
 function reply(status, message, headers) {
