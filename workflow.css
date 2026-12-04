@@ -1,3 +1,45 @@
+.calendar-column {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.controls { align-items: center; }
+.nav-link, #months button.active {
+  display: inline-block;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 12px;
+  text-decoration: none;
+}
+#months button.active {
+  background: var(--three);
+  border-color: var(--ink);
+  font-weight: 800;
+  padding: 6px 2px;
+}
+.nav-link:hover, .nav-link:focus-visible {
+  text-decoration: underline;
+  outline: 2px solid var(--accent);
+}
+.calendar-jump {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-bottom: .75rem;
+}
+body.dark { color-scheme: dark; }
+.risk { color: #8a3027; font-weight: 800; }
+.fits { color: #305d38; font-weight: 800; }
+.dark .risk { color: #ffb1a4; }
+.dark .fits { color: #b8e0ad; }
+.workflow details { margin: .75rem 0; }
+.workflow summary { cursor: pointer; }
+.workflow progress { width: min(16rem, 100%); accent-color: var(--accent); }
+#private-workspace { margin-top: 1.25rem; border-top: 1px solid var(--line); }
+#day-workload { margin-top: .75rem; }
 .assignment-page main.workflow {
   display: block;
   width: min(100% - 2rem, 30rem);
@@ -8,6 +50,7 @@
 .workflow h2 { margin-bottom: .5rem; }
 .workflow h3 { margin: 1rem 0 .4rem; }
 .workflow form { display: grid; gap: .65rem; margin: .75rem 0; }
+.workflow form > * { grid-column: 1 / -1; }
 .workflow label { display: grid; gap: .3rem; font-size: .95rem; }
 .workflow input, .workflow textarea, .workflow button {
   min-height: 44px;
@@ -32,7 +75,7 @@
 [hidden] { display: none !important; }
 .workflow select { min-height: 44px; width: 100%; }
 
-#work-dashboard .effort-fields {
+.workflow .effort-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: .65rem;

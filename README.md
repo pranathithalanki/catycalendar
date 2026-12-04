@@ -1,31 +1,48 @@
-# CatyCalendar
+﻿# CatyCalendar
 
-CatyCalendar shares availability and remaining weekly capacity in Asia/Kolkata. The café layout also gives the calendar owner a private monthly checklist, notes, and a work dashboard.
+CatyCalendar gives collaborators one place to see when work can fit and submit requests without an account. The owner reviews requests, manages deadlines and effort, and keeps a private café checklist and monthly notes.
 
 | Access | What you can do |
 | --- | --- |
-| Anyone | Browse published dates, available minutes, confirmed or tentative status, and weekly remaining capacity |
-| Owner | Edit published days, manage the checklist and notes, add work, review requests, record progress, and send an owner test email |
-| Teammate | Optionally sign in and submit a work request for owner review |
-| Viewer | Sign in with a read-only account |
+| Public | Read published availability, daily allocations, weekly capacity, and shared work. Submit a task request from the main page with your name, description, estimated hours and minutes, and deadline. |
+| Owner | Edit availability, add accepted work directly, accept or decline pending requests, edit descriptions and deadlines, manage visibility, update remaining effort, complete or delete work, manage private café data, and send a test email. |
 
-Weeks start on Monday. Remaining capacity uses today and future published minutes, including tentative availability. Accepted tasks consume capacity in deadline order. Pending and declined requests, completed work and personal checklist items consume zero capacity. An empty date indicates that availability has yet to be published for that day.
+New public requests are pending and hold no capacity. Acceptance is shown in the owner's workload. Visitors see accepted or completed work only when its owner supplies a public title. A public request receipt confirms submission and shows projected feasibility. It does not provide a tracking page.
 
-## Development
+## Architecture
 
-1. Copy `.env.example` to `.env.local`. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` using the same Supabase test project. The frontend reads these settings from `/api/calendar-config`.
-2. Run `vercel dev` using the Vercel CLI and open the local address it prints. The project uses plain HTML, CSS and JavaScript with Vercel Functions.
-3. For a fresh test project, apply the SQL migrations in numerical order and use `supabase/seed.sql` to load the December 2026 through May 2027 calendar. For the existing project with migrations 001–003 applied, apply and record only `202612040004_public_availability.sql` through the existing migration workflow.
-4. Create confirmed Supabase Auth users and register their UUIDs in `public.calendar_members`. The database permits one owner. Add `teammate` memberships only for people invited to submit work.
+- The frontend uses plain HTML, CSS and JavaScript. Supabase Auth signs in the owner and Supabase row-level security protects private tables and writes.
+- Vercel Functions expose public connection configuration and the workload API. The workload API publishes a fixed projection and calls a restricted Supabase function to validate and record anonymous requests. The service key stays on the server.
+- PostgreSQL stores availability in `availability_days`, membership in `calendar_members`, work and checklist entries in `tasks`, and private notes in `monthly_notes`. `calendar_public_submissions` records recent request fingerprints and quotas. The email queue and alert-state tables track scheduled work and deduplication.
+- Supabase Cron calls the secured Vercel email endpoint. The endpoint calculates risks, places new messages in the database queue, and sends claimed messages through Resend to the configured owner address. Follow [EMAIL-SETUP.md](EMAIL-SETUP.md) to enable it.
 
-If My Café shows **Import checklist and notes from this browser**, the owner can use it to copy journal data from the original calendar on that browser and origin. The import preserves existing matching entries and monthly notes.
+## Scheduling and privacy
+
+Weeks start Monday in Asia/Kolkata. The allocator starts with today and future published working minutes, including tentative availability. It schedules accepted work in deadline order through each due date. Earlier work uses those minutes first. Work that does not fit produces a shortfall. Pending requests are projected against the time remaining after accepted work and reserve nothing. Recalculation after approval can change other tasks' feasibility.
+
+Click a calendar date to see work scheduled for that day, deadlines falling on that day, allocated effort and free capacity. Public tasks expose their title, deadlines, effort, progress, and risk. Private work contributes combined allocated time to the calendar. The owner can clear a public title to make the work private again. This is a forward plan and does not retain historical allocations.
+
+## Local setup and deployment
+
+1. Copy `.env.example` to `.env.local`. Fill in `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and the server-only `CATY_SUPABASE_SECRET` for the same development project. Add the email settings in [EMAIL-SETUP.md](EMAIL-SETUP.md) to use real mail.
+2. Run `npx vercel dev` and open the local address shown. For a fresh Supabase test project, apply the migrations in order and optionally use `supabase/seed.sql` to load the December 2026 through May 2027 calendar. Create a confirmed Auth user and register its UUID in `public.calendar_members` as the single owner.
+3. For the existing project, link the intended Supabase project and confirm that the dry run lists only migration `202612040006_public_task_requests.sql`.
+
+   ```powershell
+   supabase link --project-ref <project-ref>
+   supabase migration list --remote
+   supabase db push --dry-run --remote
+   supabase db push --remote
+   ```
+
+   These commands use Supabase CLI v3 or newer. With CLI v2, use `--linked` where the commands use `--remote`. If the dry run lists an earlier migration, reconcile the recorded history before proceeding. Coordinate migration 006 with the app release because it retires the old submission endpoint. [Supabase migration deployment](https://supabase.com/docs/guides/deployment/database-migrations)
+4. In Vercel, set the three calendar variables for the intended environment and configure the optional mail settings. When authorized, run `npx vercel deploy` for a Preview that points to a test Supabase project. Verify the Preview before approving `npx vercel deploy --prod`.
+5. If My Café shows **Import checklist and notes from this browser**, the owner can copy the original journal from the current browser and site origin. Existing matching entries and monthly notes are preserved.
 
 ## Verification
 
-- Open the calendar in a signed-out browser. Select dates in different weeks and compare the published hours and weekly totals. Check that the public response contains only `days` and `weeks` with their documented fields in [SECURITY.md](SECURITY.md).
-- As owner, update a day, add a task, reduce its remaining effort, then complete it. Confirm that the public weekly capacity updates. Add and prioritize a checklist item and save a monthly note. Reload, switch months, then sign out and confirm the private controls disappear while the calendar stays visible.
-- With a teammate account, submit a request and confirm that the owner can accept or decline it. Verify that a pending request leaves public capacity unchanged. A viewer or unregistered account should have only the public calendar.
-- Run `supabase/verify_access.sql` in the test project's SQL Editor after registering a viewer and publishing availability. The check runs in a transaction that rolls back.
-- Inspect the six response headers listed in [SECURITY.md](SECURITY.md) on the Vercel preview and check the browser console for Content Security Policy errors.
-
-Email setup and optional scheduling are documented in [EMAIL-SETUP.md](EMAIL-SETUP.md).
+- Local verification covered the signed-out calendar and task form, owner-only controls, scheduling and notification queue behavior. Resend accepted one synthetic owner-only alert triggered through the scheduled endpoint and a disposable local queue. The sending key could not read the delivery event. Confirm inbox delivery and the hosted scheduler on Preview.
+- Run `node --test tests/workload.test.mjs` for scheduling, request validation, public output, security header configuration, and mocked scheduled email delivery.
+- On a disposable project with migrations 001–006, availability and owner and viewer memberships, run `supabase/verify_access.sql` and `supabase/verify_workload.sql`. Each script rolls back its fixture changes. The workload test needs fresh submission quotas.
+- On an authorized preview, open a signed-out browser and check the public calendar, select a scheduled date, submit a request, and inspect its feasibility. Sign in as owner to approve it, publish a title, edit it, change availability, complete it, and delete it. Verify data and header protections using [SECURITY.md](SECURITY.md).
+- Check Supabase Cron, HTTP responses, and the Resend delivery event using [EMAIL-SETUP.md](EMAIL-SETUP.md). A local test of the endpoint cannot verify the hosted scheduler.

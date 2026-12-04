@@ -1,4 +1,4 @@
-﻿import {formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart, addDays} from './capacity.mjs';
+﻿import {describeFeasibility, projectRequest, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart, addDays} from './capacity.mjs';
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -64,17 +64,20 @@ function effortFields(form, label, initial = 0) {
   };
 }
 
-export function mountTaskWorkspace(client, user, role, root, cafe, availability, selectedDate, refreshPublic) {
+export function mountTaskWorkspace(client, user, root, cafe, availability, selectedDate, refreshPublic) {
   const message = element('p');
   message.setAttribute('role', 'status');
   const cafeMessage = element('p');
   cafeMessage.setAttribute('role', 'status');
   let disposed = false;
   let busy = false;
+  let taskLoad = 0;
+  let polling = false;
   let tasks = [];
   let notes;
   const noteDrafts = new Map();
   let currentDate = selectedDate || todayInCalendar();
+  let calendarDay = currentDate;
   let personalMonth = currentDate.slice(0, 7) + '-01';
 
   function button(parent, label, callback, status = message) {
@@ -88,7 +91,7 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
   async function run(status, operation) {
     if (busy || disposed) return;
     busy = true;
-    const sections = role === 'owner' ? [root, cafe] : [root];
+    const sections = [root, cafe];
     const controls = sections.flatMap(section => [...section.querySelectorAll('button:not(:disabled), input[type="checkbox"]:not(:disabled)')]);
     controls.forEach(control => { control.disabled = true; });
     status.textContent = 'Working…';
@@ -107,7 +110,7 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
     const description = field(form, 'Task description', 'description', {tag: 'textarea', maxLength: 160});
     const effort = effortFields(form, 'Estimated effort');
     const deadline = field(form, 'Deadline', 'deadline', {type: 'date', min: todayInCalendar()});
-    button(form, role === 'owner' ? 'Add task' : 'Submit request');
+    button(form, 'Add task');
     let previous;
     form.onsubmit = event => {
       event.preventDefault();
@@ -121,23 +124,15 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
         previous = null;
         if (disposed) return;
         form.reset();
-        if (role === 'owner') {
-          void refreshPublic();
-          await refreshAfterWrite(message, 'Task added.');
-        } else {
-          message.textContent = 'Request submitted for review.';
-        }
+        void refreshPublic();
+        await refreshAfterWrite(message, 'Task added and accepted.');
       });
     };
     return form;
   }
 
-  if (role === 'teammate') {
-    root.append(message, element('p', 'You can submit a request here or keep using WhatsApp or email.'), taskForm());
-    return {dispose() { disposed = true; root.replaceChildren(); }};
-  }
-
   const assigned = element('div');
+  const privateDay = document.querySelector('#private-day-workload');
   const capacity = element('p');
   const checklist = element('div');
   const noteArea = element('div');
@@ -147,10 +142,10 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
   workDate.onchange = () => {
     if (!workDate.value || !workDate.validity.valid) return;
     currentDate = workDate.value;
-    renderAssigned();
+    renderSchedule();
   };
 
-  root.append(message, element('h3', 'Remaining weekly capacity'), workWeek, capacity,
+  root.append(element('h3', 'Manage work'), message, element('h3', 'Remaining weekly capacity'), workWeek, capacity,
     element('h3', 'Add a task'), taskForm(), assigned);
   button(root, 'Refresh tasks', async () => {
     await loadTasks(message);
@@ -179,7 +174,8 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
     }, cafeMessage);
   }
 
-  async function loadTasks(status) {
+  async function loadTasks(status, onlyIfChanged = false) {
+    const current = ++taskLoad;
     const loaded = [];
     const size = 250;
     for (let offset = 0; ; offset += size) {
@@ -187,7 +183,8 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
       loaded.push(...page);
       if (page.length < size) break;
     }
-    if (disposed) return;
+    if (disposed || current !== taskLoad) return;
+    if (onlyIfChanged && (busy || root.contains(document.activeElement) || JSON.stringify(loaded) === JSON.stringify(tasks))) return;
     tasks = loaded;
     if (status !== cafeMessage) renderAssigned();
     if (status !== message) renderChecklist();
@@ -209,51 +206,92 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
     renderNote();
   }
 
-  function renderAssigned() {
-    const today = todayInCalendar();
+  function renderSchedule() {
     const start = weekStart(currentDate);
     const end = addDays(start, 6);
     const accepted = tasks.filter(task => task.assignment_status === 'accepted');
+    const plan = planCapacity(availability(), accepted, todayInCalendar());
+    capacity.textContent = start + ' to ' + end + ' ? ' + formatEffort(remainingBetween(plan.days, start, end)) + ' free';
+    privateDay.replaceChildren();
+    for (const task of tasks) {
+      if (task.public_title || !['accepted', 'completed'].includes(task.assignment_status)) continue;
+      const scheduled = plan.details.get(task.id)?.allocations.find(item => item.day === calendarDay);
+      const due = task.deadline === calendarDay;
+      if (scheduled || due) {
+        const line = [task.task_text, 'Due ' + task.deadline];
+        if (scheduled) line.push(formatEffort(scheduled.minutes) + ' scheduled');
+        if (due) line.push('Due this day');
+        privateDay.append(element('li', line.join(' ? ')));
+      }
+    }
+    privateDay.parentNode.hidden = !privateDay.children.length;
+    return plan;
+  }
+
+  function renderAssigned() {
+    const accepted = tasks.filter(task => task.assignment_status === 'accepted');
     const pending = tasks.filter(task => task.assignment_status === 'pending');
     const finished = tasks.filter(task => ['completed', 'declined'].includes(task.assignment_status));
-    const {days, shortfalls} = planCapacity(availability(), accepted, today);
-    capacity.textContent = start + ' to ' + end + ' · ' + formatEffort(remainingBetween(days, start, end)) + ' free';
+    const plan = renderSchedule();
     assigned.replaceChildren();
     if (pending.length) {
       assigned.append(element('h3', 'Pending requests (' + pending.length + ')'));
-      for (const task of pending) renderTask(task, shortfalls);
+      for (const task of pending) renderTask(task, plan);
     }
-    assigned.append(element('h3', 'Active tasks (' + accepted.length + ')'));
-    for (const task of accepted) renderTask(task, shortfalls);
+    assigned.append(element('h3', 'Accepted tasks (' + accepted.length + ')'));
+    for (const task of accepted) renderTask(task, plan);
     if (finished.length) {
       assigned.append(element('h3', 'Completed and declined'));
-      for (const task of finished) renderTask(task, shortfalls);
+      for (const task of finished) renderTask(task, plan);
     }
   }
 
-  function renderTask(task, shortfalls) {
+  function renderTask(task, plan) {
     const card = element('article');
     card.append(element('strong', task.task_text), element('p', 'Due ' + task.deadline));
+    button(card, 'Delete task', async () => {
+      if (!window.confirm('Delete this task?')) return;
+      result(await client.rpc('delete_calendar_work_task', {task_id: task.id, expected_revision: task.revision}));
+      void refreshPublic();
+      await refreshAfterWrite(message, 'Task deleted.');
+    });
     assigned.append(card);
     const status = task.assignment_status;
-    if (status === 'declined' || status === 'completed') {
-      card.append(element('p', status === 'declined' ? 'Declined' :
-        'Completed · ' + formatEffort(task.estimated_minutes) + ' estimated · 0m remaining'));
+    if (status === 'declined') {
+      card.append(element('p', 'Declined'));
+      return;
+    }
+    if (status === 'completed') {
+      card.append(element('p', 'Completed ? ' + formatEffort(task.estimated_minutes) + ' estimated ? 0m remaining'),
+        taskDetailsForm(task));
       return;
     }
 
     const pending = status === 'pending';
-    if (pending) card.append(element('p', 'From ' + task.assigner_email));
+    if (pending) card.append(element('p', 'From ' +
+      [task.assigner_name, task.assigner_email].filter(Boolean).join(' · ')));
     if (!pending) {
-      card.append(element('p', formatEffort(task.estimated_minutes) + ' estimated · ' +
+      card.append(element('p', formatEffort(task.estimated_minutes) + ' estimated ? ' +
         formatEffort(task.remaining_minutes) + ' remaining'));
-      const shortfall = shortfalls.get(task.id);
-      card.append(element('p', shortfall ? 'Deadline at risk · ' + formatEffort(shortfall) + ' beyond available time' : 'Fits by deadline'));
     }
+    const risk = element('p');
+    function showFeasibility(estimate) {
+      risk.textContent = (pending ? 'Projected ? ' : '') + describeFeasibility(estimate);
+      risk.className = estimate.shortfall ? 'risk' : 'fits';
+    }
+    showFeasibility(pending ? projectRequest(plan.days, task.deadline, task.requested_minutes) : plan.details.get(task.id));
+    card.append(risk, taskDetailsForm(task));
 
     const form = element('form');
     const effort = effortFields(form, pending ? 'Estimated effort' : 'Remaining effort',
       pending ? task.requested_minutes : task.remaining_minutes);
+    if (pending) form.addEventListener('input', () => {
+      try {
+        showFeasibility(projectRequest(plan.days, task.deadline, effort(1)));
+      } catch {
+        risk.textContent = 'Enter a valid estimate to see projected feasibility.';
+      }
+    });
     async function update(action, value = null) {
       const response = await client.rpc('update_calendar_task', {
         task_id: task.id, expected_revision: task.revision, action, effort_minutes: value
@@ -275,6 +313,33 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
     if (pending) button(form, 'Decline', () => update('decline'));
     else button(form, 'Mark complete', () => update('progress', 0));
     card.append(form);
+  }
+
+  function taskDetailsForm(task) {
+    const details = element('details');
+    details.append(element('summary', task.public_title ? 'Edit deadline and shared title' : 'Edit deadline and visibility'));
+    const form = element('form');
+    const description = field(form, 'Private task description', 'description',
+      {tag: 'textarea', value: task.task_text, maxLength: 160});
+    const date = field(form, 'Deadline', 'deadline', {type: 'date', value: task.deadline});
+    const title = task.assignment_status !== 'pending' ? field(form,
+      'Public title (leave blank to keep private)', 'public-title',
+      {type: 'text', value: task.public_title ?? '', maxLength: 160, required: false}) : null;
+    if (title) form.append(element('p', 'A public title shares the task schedule, deadline and effort with visitors.'));
+    button(form, 'Save work details');
+    form.onsubmit = event => {
+      event.preventDefault();
+      run(message, async () => {
+        result(await client.rpc('edit_calendar_work_details', {
+          task_id: task.id, expected_revision: task.revision,
+          description: description.value.trim(), due_date: date.value, share_title: title?.value.trim() || null
+        }));
+        void refreshPublic();
+        await refreshAfterWrite(message, 'Work details saved.');
+      });
+    };
+    details.append(form);
+    return details;
   }
 
   function renderChecklist() {
@@ -391,12 +456,26 @@ export function mountTaskWorkspace(client, user, role, root, cafe, availability,
       disposed = true;
       root.replaceChildren();
       cafe.replaceChildren();
+      privateDay.replaceChildren();
+      privateDay.parentNode.hidden = true;
     },
     refreshCapacity: renderAssigned,
+    async refreshTasks() {
+      if (busy || polling || root.contains(document.activeElement)) return;
+      polling = true;
+      try {
+        await loadTasks(message, true);
+      } catch {
+        // The manual refresh action can surface connection errors.
+      } finally {
+        polling = false;
+      }
+    },
     selectDate(day) {
+      calendarDay = day;
       currentDate = day;
       workDate.value = day;
-      renderAssigned();
+      renderSchedule();
       const month = day.slice(0, 7) + '-01';
       if (month !== personalMonth) {
         personalMonth = month;

@@ -1,4 +1,5 @@
 import {mountTaskWorkspace} from './tasks.mjs';
+import {renderPublicWorkload, renderPublicDay} from './workload.mjs';
 
 const panel = document.querySelector('#availability-account');
 const message = document.querySelector('#availability-message');
@@ -13,11 +14,10 @@ const save = editor.querySelector('button');
 const calendar = document.querySelector('.calendar');
 const publicMessage = document.querySelector('#calendar-data-message');
 const workspace = document.querySelector('#task-workspace');
-const dashboard = document.querySelector('#work-dashboard');
+const publicRequest = document.querySelector('#task-request');
+const privateWorkspace = document.querySelector('#private-workspace');
 const cafe = document.querySelector('#my-cafe');
 const cafeContent = document.querySelector('#cafe-content');
-const dashboardTitle = dashboard.querySelector('h2');
-const workLink = document.querySelector('#work-link');
 const testEmail = document.querySelector('#calendar-test-email');
 const emailMessage = document.querySelector('#calendar-email-message');
 let client;
@@ -27,39 +27,47 @@ let selectedDate = calendar.dataset.selectedDay;
 let version = 0;
 let saving = false;
 let role;
-let publicConfig;
+let workload;
 let publicVersion = 0;
 
 function showAccount() {
   const owner = role === 'owner';
-  const canSubmit = owner || role === 'teammate';
   editor.hidden = cafe.hidden = cafeContent.hidden = testEmail.hidden = !owner;
-  dashboard.hidden = workLink.hidden = !canSubmit;
-  dashboardTitle.textContent = workLink.textContent = owner ? 'Work Dashboard' : 'Request a task';
+  privateWorkspace.hidden = !owner;
+  publicRequest.hidden = owner;
 }
 
 async function refreshPublic() {
   const current = ++publicVersion;
   try {
-    const {projectUrl, publishableKey} = publicConfig;
-    const response = await fetch(projectUrl + '/rest/v1/rpc/calendar_public_availability', {
-      headers: {apikey: publishableKey}, cache: 'no-store'
-    });
+    const response = await fetch('./api/calendar-workload', {cache: 'no-store'});
     if (!response.ok) throw new Error('Availability unavailable');
     const payload = await response.json();
     if (current !== publicVersion) return;
+    const changed = JSON.stringify(payload) !== JSON.stringify(workload);
+    if (!changed) {
+      publicMessage.textContent = days.size ? '' : 'No availability has been published.';
+      return;
+    }
     const nextDays = new Map(payload.days.map(row => [row.date, row]));
     const nextWeeks = new Map(payload.weeks.map(row => [row.week_start, row.remaining_minutes]));
     const previous = days.get(selectedDate);
     const selected = nextDays.get(selectedDate);
+    const availabilityChanged = workload?.today !== payload.today || nextDays.size !== days.size ||
+      payload.days.some(row => days.get(row.date)?.available_minutes !== row.available_minutes);
+    const calendarChanged = JSON.stringify(payload.days) !== JSON.stringify(workload?.days) ||
+      JSON.stringify(payload.weeks) !== JSON.stringify(workload?.weeks);
+    workload = payload;
     days = nextDays;
     window.catyAvailability = days;
     window.catyWeeklyCapacity = nextWeeks;
-    window.dispatchEvent(new Event('caty-availability'));
+    if (calendarChanged) window.dispatchEvent(new Event('caty-availability'));
     if (previous?.available_minutes !== selected?.available_minutes || previous?.status !== selected?.status) {
       fillEditor(selectedDate);
     }
-    taskWorkspace?.refreshCapacity?.();
+    renderPublicWorkload(workload);
+    renderPublicDay(workload, selectedDate);
+    if (availabilityChanged) taskWorkspace?.refreshCapacity?.();
     publicMessage.textContent = days.size ? '' : 'No availability has been published.';
   } catch {
     if (current === publicVersion) {
@@ -118,8 +126,8 @@ async function refresh(success = '') {
 
     account.textContent = user.email + ' (' + member.role + ')';
     role = member.role;
-    if (role === 'owner' || role === 'teammate') {
-      taskWorkspace = mountTaskWorkspace(client, user, role, workspace, cafeContent, () =>
+    if (role === 'owner') {
+      taskWorkspace = mountTaskWorkspace(client, user, workspace, cafeContent, () =>
         [...days.values()].map(row => ({day: row.date, minutes: row.available_minutes})), selectedDate, refreshPublic);
     }
     fillEditor(selectedDate);
@@ -135,6 +143,7 @@ async function refresh(success = '') {
 
 window.addEventListener('caty-select-day', event => {
   selectedDate = event.detail;
+  renderPublicDay(workload, selectedDate);
   fillEditor(selectedDate);
   taskWorkspace?.selectDate?.(selectedDate);
 });
@@ -220,11 +229,6 @@ editor.onsubmit = async event => {
       if (current === version && role === 'owner') message.textContent = 'Availability changed elsewhere. Review the latest values and try again.';
       return;
     }
-    days.set(day, row);
-    window.catyAvailability = days;
-    window.catyWeeklyCapacity = null;
-    window.dispatchEvent(new Event('caty-availability'));
-    taskWorkspace?.refreshCapacity?.();
     await refreshPublic();
     if (current !== version) return;
     fillEditor(selectedDate);
@@ -242,8 +246,6 @@ async function connect() {
     const response = await fetch('./api/calendar-config', {cache: 'no-store'});
     if (!response.ok) throw new Error('Connection unavailable');
     const {projectUrl, publishableKey} = await response.json();
-    publicConfig = {projectUrl, publishableKey};
-    void refreshPublic();
     if (!window.supabase) {
       message.textContent = 'Sign-in is temporarily unavailable. Reload to try again.';
       return;
@@ -260,9 +262,19 @@ async function connect() {
     });
     await refresh();
   } catch {
-    publicMessage.textContent = 'Shared availability requires a configured CatyCalendar server.';
+    message.textContent = 'Sign-in requires a configured CatyCalendar server.';
   }
 }
 
+showAccount();
 panel.hidden = false;
-connect();
+void refreshPublic();
+void connect();
+function syncCalendar() {
+  if (document.hidden) return;
+  void refreshPublic();
+  void taskWorkspace?.refreshTasks?.();
+}
+window.addEventListener('focus', syncCalendar);
+document.addEventListener('visibilitychange', syncCalendar);
+setInterval(syncCalendar, 30000);

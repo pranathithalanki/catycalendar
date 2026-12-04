@@ -3,9 +3,9 @@ supabase/
 .env.*
 database.sql
 server/
-assign.html
 config.mjs
 workflow.mjs
 EMAIL-SETUP.md
 README.md
 SECURITY.md
+tests/

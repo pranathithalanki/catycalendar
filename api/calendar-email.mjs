@@ -1,37 +1,6 @@
 import {timingSafeEqual} from 'node:crypto';
-import {addDays, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart} from '../capacity.mjs';
-
-function setting(name) {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error('Set ' + name + '.');
-  return value;
-}
-
-async function api(url, options) {
-  const response = await fetch(url, {...options, redirect: 'error', signal: AbortSignal.timeout(6000)});
-  if (!response.ok) {
-    throw Object.assign(new Error(new URL(url).hostname + ' returned HTTP ' + response.status), {status: response.status});
-  }
-  const body = await response.text();
-  return body ? JSON.parse(body) : null;
-}
-
-function database() {
-  const project = new URL(setting('SUPABASE_URL'));
-  if (project.protocol !== 'https:' || !/^[a-z0-9]+\.supabase\.co$/.test(project.host)) {
-    throw new Error('Invalid Supabase project URL.');
-  }
-  const secret = setting('CATY_SUPABASE_SECRET');
-  const headers = {apikey: secret, 'Content-Type': 'application/json'};
-  if (secret.startsWith('eyJ')) headers.Authorization = 'Bearer ' + secret;
-  return (path, {method = 'GET', body} = {}) => api(new URL(path, project), {
-    method, headers, body: body === undefined ? undefined : JSON.stringify(body)
-  });
-}
-
-function rpc(db, name, body = {}) {
-  return db('/rest/v1/rpc/' + name, {method: 'POST', body});
-}
+import {api, database, rpc, setting} from './_supabase-server.mjs';
+import {addDays, describeFeasibility, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart} from '../capacity.mjs';
 
 async function ownerAccess(authorization) {
   if (!/^Bearer [A-Za-z0-9_.-]{1,8192}$/.test(authorization)) return 401;
@@ -70,7 +39,7 @@ export function summarize(snapshot, today, weeklyCommitment) {
   const week = availability.filter(({day}) => day >= start && day <= end);
   const total = week.reduce((sum, row) => sum + row.minutes, 0);
   const future = week.filter(({day}) => day >= today).reduce((sum, row) => sum + row.minutes, 0);
-  const {days, shortfalls} = planCapacity(availability, accepted, today);
+  const {days, details} = planCapacity(availability, accepted, today);
   const remaining = remainingBetween(days, start, end);
   const byDay = new Map(week.map(row => [row.day, row]));
   const daily = Array.from({length: 7}, (_, index) => {
@@ -79,16 +48,21 @@ export function summarize(snapshot, today, weeklyCommitment) {
     if (!row) return day + '  No availability configured';
     return day + '  ' + formatEffort(row.minutes) + ' available (' + row.status + ')';
   });
+  const upcoming = accepted.filter(task => task.deadline >= today && task.deadline <= end)
+    .sort((a, b) => a.deadline.localeCompare(b.deadline))
+    .map(task => task.deadline + '  ' + oneLine(task.task_text) + ' · ' +
+      formatEffort(task.remaining_minutes) + ' remaining');
   const risks = {};
   if (week.length && total < weeklyCommitment) {
     risks['week-' + start] = 'Week of ' + start + ' has ' + formatEffort(total) +
       ' of availability against a ' + formatEffort(weeklyCommitment) + ' weekly commitment.';
   }
   for (const task of accepted) {
-    const shortfall = shortfalls.get(task.id);
-    if (shortfall > 0) {
+    const feasibility = details.get(task.id);
+    if (feasibility.shortfall > 0) {
       risks['task-' + task.id] = 'Due ' + task.deadline + ' — ' +
-        task.task_text.replace(/\s+/g, ' ').trim() + ' — ' + formatEffort(shortfall) + ' beyond available time.';
+        oneLine(task.task_text) + ' — ' + formatEffort(feasibility.required) + ' remaining — ' +
+        describeFeasibility(feasibility);
     }
   }
   return {start, risks, text: [
@@ -96,8 +70,13 @@ export function summarize(snapshot, today, weeklyCommitment) {
     ...daily, '',
     'Total weekly availability  ' + formatEffort(total),
     'Committed this week  ' + formatEffort(future - remaining),
-    'Remaining weekly capacity  ' + formatEffort(remaining)
+    'Remaining weekly capacity  ' + formatEffort(remaining), '',
+    'Upcoming deadlines this week', ...(upcoming.length ? upcoming : ['No upcoming deadlines.'])
   ].join('\n')};
+}
+
+function oneLine(text) {
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 function weeklyDue(now) {
@@ -108,7 +87,7 @@ function weeklyDue(now) {
     Number(parts.find(part => part.type === 'hour').value) >= 9;
 }
 
-async function sendQueued(db, scope, ownerEmail, allowedBcc, limit) {
+async function sendQueued(db, scope, ownerEmail, limit) {
   const resendKey = setting('CATY_RESEND_API_KEY');
   let sent = 0;
   for (let i = 0; i < limit; i++) {
@@ -116,7 +95,7 @@ async function sendQueued(db, scope, ownerEmail, allowedBcc, limit) {
     if (!mail) break;
     // A queued message must still match the current recipient configuration.
     if (mail.payload.to.length !== 1 || mail.payload.to[0] !== ownerEmail ||
-        (mail.payload.bcc ?? []).some(address => !allowedBcc.includes(address))) {
+        mail.payload.cc?.length || mail.payload.bcc?.length) {
       await db('/rest/v1/calendar_email_queue?id=eq.' + mail.id, {method: 'PATCH', body: {payload: null}});
       continue;
     }
@@ -139,23 +118,19 @@ async function runEmail(db, test) {
   const ownerEmail = emailAddress(setting('CATY_EMAIL_TO'));
   const production = process.env.VERCEL_ENV === 'production';
   const scope = test ? 'test' : production ? 'production' : 'preview';
-  const team = !test && production && process.env.CATY_EMAIL_MODE === 'team';
-  const configured = team ? setting('CATY_EMAIL_TEAM_TO').split(',').map(emailAddress) : [];
   const site = new URL(setting('CATY_SITE_URL'));
   if (site.protocol !== 'https:' && !(site.protocol === 'http:' && site.hostname === 'localhost')) {
     throw new Error('Invalid CatyCalendar site URL.');
   }
-  const availabilityLink = 'View detailed availability  ' + new URL('#availability-account', site).href;
+  const availabilityLink = 'View detailed availability  ' + new URL('#shared-availability', site).href;
   const commitment = Number(process.env.CATY_WEEKLY_COMMITMENT_MINUTES ?? 600);
   if (!Number.isInteger(commitment) || commitment < 1 || commitment > 10080) throw new Error('Invalid weekly commitment.');
 
   const snapshot = await rpc(db, 'calendar_email_snapshot');
-  const allowedBcc = [...new Set(configured)].filter(email => email !== ownerEmail && snapshot.recipients.includes(email));
-  if (allowedBcc.length > 49) throw new Error('Too many weekly email recipients.');
   const summary = summarize(snapshot, todayInCalendar(new Date(snapshot.observed_at)), commitment);
   const base = {from, to: [ownerEmail]};
   const weeklyMail = test || weeklyDue(new Date(snapshot.observed_at)) ? {
-    ...base, ...(allowedBcc.length ? {bcc: allowedBcc} : {}),
+    ...base,
     subject: (test ? '[Test] ' : '') + 'CatyCalendar availability for the week of ' + summary.start,
     text: summary.text + '\n\n' + availabilityLink
   } : null;
@@ -164,7 +139,7 @@ async function runEmail(db, test) {
     mail_scope: scope, weekly_key: 'week-' + summary.start, weekly_mail: weeklyMail, observed: snapshot.observed_at,
     risks: test ? {} : summary.risks, alert_mail: {...base, subject: 'CatyCalendar capacity alert'}, alert_links: availabilityLink
   });
-  return sendQueued(db, scope, ownerEmail, allowedBcc, test ? 1 : 2);
+  return sendQueued(db, scope, ownerEmail, test ? 1 : 2);
 }
 
 function reply(status, message, headers) {

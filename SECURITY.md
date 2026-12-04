@@ -1,26 +1,34 @@
-# CatyCalendar security
+﻿# CatyCalendar security
 
-## Data and access
+## Access controls and personal data
 
-The public `calendar_public_availability` function returns dates, available minutes and availability status in `days`, plus week starts and remaining minutes in `weeks`. The aggregate can change when the owner updates availability or accepted work. Treat all values in this response as public.
+`GET /api/calendar-workload` exposes published availability, aggregate daily and weekly capacity, and work with owner-approved public titles. Shared work exposes a public title, stable ID, due date, effort, allocation and feasibility. Private work affects combined capacity. The API never returns a private work description, assigner name, checklist item or note.
 
-Supabase row-level security protects the underlying tables. The owner's checklist, notes and work records require owner membership. Confirmed teammates can submit pending requests through a restricted database function. The owner reviews requests and edits accepted work through a separate function.
+The browser receives only the Supabase project URL and publishable key. PostgreSQL row-level security protects membership, availability writes, tasks and notes. Only the owner can manage existing work or private café data. Supabase grants the public submission and workload snapshot functions only to its service role. The browser calls Vercel with normal same-origin requests and cannot use these privileged functions directly.
 
-The email test endpoint validates the Supabase session and owner membership. Scheduled email requires a dedicated bearer secret and explicit enablement. Server credentials belong in `.env.local` or the Vercel environment. The browser receives only the Supabase project URL and publishable key.
+The public form accepts an assigner name, task description, effort and deadline. Names are self-reported and visible only to the owner. New requests count toward persistent rolling quotas of five per source and forty across all sources per hour. Vercel's platform-supplied client IP is keyed-hashed before storage. Requests without a trustworthy single IP share one source bucket. The database serializes acceptance and quotas, protects repeat request IDs for 24 hours and rejects matching normalized requests for 15 minutes. Expired receipt records are purged on the next successful submission. A shared network can reach the same quota. [Vercel request headers](https://vercel.com/docs/headers/request-headers)
 
-## Response headers
+The public write endpoint requires JSON, caps the body at 4 KiB, validates its fields and rejects cross-origin browser submissions. It provides no CORS grant. The database validates again and uses typed parameters with static SQL. User-entered names, task text and notes render as text or form values. The assignment receipt does not grant access to existing requests.
 
-Vercel applies these headers across the application routes.
+## Headers and secrets
 
 | Header | Policy |
 | --- | --- |
-| Content-Security-Policy | Restricts scripts to the application and pinned Supabase SDK, permits connections to the application and Supabase project hosts, and blocks embedding and base URL overrides |
-| Strict-Transport-Security | Enforces HTTPS for one year on the serving host |
-| X-Content-Type-Options | Disables MIME sniffing |
-| X-Frame-Options | Denies framing |
-| Referrer-Policy | Suppresses referrers |
-| Permissions-Policy | Disables access to the camera, microphone and geolocation |
+| Strict-Transport-Security | `max-age=31536000` |
+| Content-Security-Policy | Local scripts, fonts and styles, pinned Supabase SDK script, HTTPS Supabase connections, and same-origin framing. Inline script and eval permissions are absent. |
+| X-Frame-Options | `SAMEORIGIN` |
+| X-Content-Type-Options | `nosniff` |
+| Referrer-Policy | `origin` |
+| Permissions-Policy | `camera=(), microphone=(), geolocation=()` |
 
-## Reporting a vulnerability
+Store server credentials in ignored `.env.local`, Vercel Environment Variables, or Supabase Vault for Cron. The Vercel server helper lives under `api/` with an underscore prefix. SQL, local environment files and test fixtures are excluded from Vercel uploads. Verify these routes before release. [Vercel Function utility files](https://vercel.com/docs/functions/configuring-functions/advanced-configuration)
 
-Contact the repository maintainer privately with the affected route, observed behavior and a minimal reproduction using test data. Keep credentials, session tokens and private calendar data out of public issues. If a credential is exposed, rotate it with its provider and update the relevant environment or Vault secret.
+Owner test email requires a valid owner session. Scheduled email requires the configured bearer secret and explicit enablement. Both send to `CATY_EMAIL_TO` only. Alert state suppresses repeats while the same risk stays active. Queue claims and Resend idempotency keys guard retries. Keep Vault readable only by trusted database administrators.
+
+## Preview checks
+
+- Run `curl.exe -sSI https://<preview-host>/` and compare the six response headers above. Inspect the browser console for CSP errors after signing in, reading the calendar and submitting a request.
+- Request `/.env.local`, `/.env.example`, `/database.sql`, `/api/_supabase-server.mjs`, and `/supabase/migrations/202612040006_public_task_requests.sql`. These paths should return 404. The public config response should contain only the project URL and publishable key.
+- Verify that logged-out and non-owner accounts cannot edit availability or work, open private journal data, or send test email. A public request should remain pending and stay outside the public workload until approved and given a public title.
+
+Report vulnerabilities privately to the repository maintainer. Include the affected route and steps using test data. Keep credentials, session tokens and private task data out of public issues.
