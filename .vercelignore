@@ -1,0 +1,8 @@
+supabase/
+.env
+.env.*
+database.sql
+server/
+assign.html
+config.mjs
+workflow.mjs

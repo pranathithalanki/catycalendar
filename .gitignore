@@ -1,0 +1,6 @@
+.env
+.env.*
+.vercel/
+supabase/.temp/
+.vercel
+.env*

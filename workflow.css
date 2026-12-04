@@ -1,0 +1,34 @@
+.assignment-page main.workflow {
+  display: block;
+  width: min(100% - 2rem, 30rem);
+  margin: 2rem auto;
+}
+.workflow { overflow-wrap: anywhere; }
+.workflow h1 { font-size: 2rem; }
+.workflow h2 { margin-bottom: .5rem; }
+.workflow h3 { margin: 1rem 0 .4rem; }
+.workflow form { display: grid; gap: .65rem; margin: .75rem 0; }
+.workflow label { display: grid; gap: .3rem; font-size: .95rem; }
+.workflow input, .workflow textarea, .workflow button {
+  min-height: 44px;
+  font: inherit;
+}
+.workflow input, .workflow textarea {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid currentColor;
+  border-radius: .5rem;
+  padding: .5rem;
+  color: inherit;
+  background: transparent;
+}
+.workflow textarea { min-height: 5rem; resize: vertical; }
+.workflow .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.workflow article { padding: .75rem 0; border-top: 1px solid currentColor; }
+.workflow article p { margin: 0 0 .35rem; }
+.workflow [role="status"]:empty { display: none; }
+.workflow button:disabled { cursor: wait; opacity: .65; }
+
+.calendar[hidden], .workflow [hidden], .workflow[hidden] { display: none !important; }
+.workflow select { min-height: 44px; width: 100%; }
+
