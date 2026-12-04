@@ -1,9 +1,87 @@
-const $=id=>document.getElementById(id);const names=['December','January','February','March','April','May'];const brews=['Cinnamon & fairy lights','Quiet winter cocoa','Strawberry mocha','Matcha mornings','Iced caramel','Petrichor & vanilla'];let month=0,selected=1;const read=(k,f)=>{try{return JSON.parse(localStorage.getItem('cozy:'+k))??f}catch{return f}};const save=(k,v)=>{try{localStorage.setItem('cozy:'+k,JSON.stringify(v))}catch{}};let pro=false;const date=(m,d)=>new Date(2026,11+m,d);const key=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;const ranges=[['2027-02-15','2027-02-20',1,'Estimated EL Phase I'],['2027-03-12','2027-03-16',1,'Estimated CIE I preparation'],['2027-03-17','2027-03-23',0,'Estimated CIE I'],['2027-03-29','2027-04-01',1,'Estimated EL Phase II'],['2027-04-14','2027-04-18',1,'Estimated CIE II preparation'],['2027-04-19','2027-04-22',0,'Estimated CIE II'],['2027-04-26','2027-05-01',1,'Estimated skill development'],['2027-05-06','2027-05-07',0,'Estimated final EL evaluation'],['2027-05-13','2027-05-16',1,'Estimated improvement preparation'],['2027-05-17','2027-05-20',0,'Estimated improvement tests']];
-function info(dt){let m=dt.getMonth(),d=dt.getDate(),w=dt.getDay(),n=Math.ceil(d/7),h=[0,1,1,1,3,2,2][w],event=w===0?'Rest day':w===6?'Weekend':'College day',special=false;if(w===6&&([2,4].includes(n)||(m===11&&n===5))){h=1;event='Potential additional classes'}if(m===11){if(d===5||d===6){h=0;event='Prior commitments';special=true}else if(d>=7&&d<=9){h=1;event='Improvement test preparation';special=true}else if(d>=10&&d<=13){h=0;event='Improvement tests';special=true}else if(d>=14&&d<=15){h=0;event='EL evaluation';special=true}else if(d>=21&&d<=24){h=Math.min(h,1);event='Academic preparation';special=true}else if(d>=25){h=0;event=d>=28?'Practical semester examinations':'Practical exam preparation';special=true}}else if(m===0){h=0;event=d<=9?'Practical examinations':d===10?'Theory preparation':d<=25?'Theory examinations':'Reserved post-exam break';special=true}else{for(const [a,b,cap,e] of ranges)if(key(dt)>=a&&key(dt)<=b){h=Math.min(h,cap);event=e;special=true}}const minutes=window.catyAvailability?.get(key(dt));return {h:window.catyAvailability?(minutes??0)/60:h,event,special}}
-const showHours=h=>Number(h.toFixed(2))+'h';const length=m=>date(m+1,0).getDate();const all=m=>Array.from({length:length(m)},(_,i)=>info(date(m,i+1)));const total=m=>all(m).reduce((s,x)=>s+x.h,0);const quotes=['One little thing at a time, little human.','Even little paws make progress.','Your best is enough. Focus on what is in front of you.','A little progress is worth celebrating.'];
-function render(){document.body.dataset.season=month;$('month').textContent=names[month]+' '+date(month,1).getFullYear();$('brew').textContent=brews[month];$('prev').disabled=month===0;$('next').disabled=month===5;$('months').replaceChildren(...names.map((n,i)=>{let b=document.createElement('button');b.textContent=n.slice(0,3);b.className=i===month?'active':'';b.onclick=()=>go(i);return b}));let cells=[];for(let i=0;i<(date(month,1).getDay()+6)%7;i++)cells.push(document.createElement('div'));all(month).forEach((x,i)=>{let b=document.createElement('button');b.className=`day h${Math.min(3,Math.ceil(x.h))}${selected===i+1?' selected':''}`;b.innerHTML=`<b>${i+1}</b><span>${showHours(x.h)}</span>${x.special?'<i>✦</i>':''}`;b.setAttribute('aria-label',`${i+1} ${names[month]}, ${x.h} hours, ${x.event}`);b.onclick=()=>{selected=i+1;render();window.dispatchEvent(new CustomEvent('caty-select-day',{detail:key(date(month,selected))}))};cells.push(b)});$('days').replaceChildren(...cells);$('total').textContent=showHours(total(month));$('count').textContent=all(month).filter(x=>x.h>0).length;let dt=date(month,selected);document.querySelector('.calendar').dataset.selectedDay=key(dt);let x=info(dt),start=new Date(dt);start.setDate(dt.getDate()-(dt.getDay()+6)%7);let sum=0;for(let i=0;i<7;i++){let t=new Date(start);t.setDate(start.getDate()+i);if(key(t)>='2026-12-01'&&key(t)<='2027-05-31')sum+=info(t).h}$('weekly').textContent=showHours(sum);$('date').textContent=dt.toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'});$('event').textContent=x.event;$('hours').textContent=showHours(x.h);const certainty=window.catyAvailabilityStatus?.get(key(dt));if(certainty)$('hours').append(document.createTextNode(' · '+certainty));let w=dt.getDay();$('detail').textContent=x.special?'Academic or reserved time takes priority.':w===0?'A protected day off.':w===6?'Weekend capacity.':month===0?`College 9 AM – ${w===4?'3:30':'4:30'} PM${!pro&&w>=1&&w<=3?' · Chimera after college':''}.`:'Projected college schedule; timetable pending.';$('disclaimer').textContent=month>=2?'Tentative: academic dates and weekly timetable are estimates, pending the fourth-semester calendar.':'Based on semester III academic calendar and agreed personal availability.';$('quote').textContent=x.h===0?(x.special?quotes[2]:'The café is closed today. Catnaps encouraged.'):quotes[selected%quotes.length];hat()}
-function go(m){month=m;selected=1;render();window.dispatchEvent(new CustomEvent('caty-select-day',{detail:key(date(month,selected))}))}$('prev').onclick=()=>go(month-1);$('next').onclick=()=>go(month+1);$('mode').onclick=()=>{pro=!pro;document.body.classList.toggle('pro',pro);$('mode').textContent=pro?'My café':'Availability view';render()};document.body.classList.toggle('pro',pro);$('mode').textContent=pro?'My café':'Availability view';
+const $=id=>document.getElementById(id);const names=['December','January','February','March','April','May'];const brews=['Cinnamon & fairy lights','Quiet winter cocoa','Strawberry mocha','Matcha mornings','Iced caramel','Petrichor & vanilla'];let month=0,selected=1;const read=(k,f)=>{try{return JSON.parse(localStorage.getItem('cozy:'+k))??f}catch{return f}};const save=(k,v)=>{try{localStorage.setItem('cozy:'+k,JSON.stringify(v))}catch{}};const date=(m,d)=>new Date(2026,11+m,d);const key=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+
+const showTime = minutes => {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return hours ? hours + 'h' + (rest ? ' ' + rest + 'm' : '') : rest ? rest + 'm' : '0h';
+};
+const quotes = ['One little thing at a time, little human.', 'Even little paws make progress.',
+  'Your best is enough. Focus on what is in front of you.', 'A little progress is worth celebrating.'];
+
+function selectDay(day) {
+  selected = day;
+  render();
+  window.dispatchEvent(new CustomEvent('caty-select-day', {detail: key(date(month, selected))}));
+}
+
+function go(nextMonth) {
+  month = nextMonth;
+  selectDay(1);
+}
+
+function render() {
+  const days = window.catyAvailability;
+  const first = date(month, 1);
+  const last = date(month + 1, 0).getDate();
+  const chosen = date(month, selected);
+  const selectedKey = key(chosen);
+  const monday = date(month, selected - (chosen.getDay() + 6) % 7);
+  document.body.dataset.season = month;
+  document.querySelector('.calendar').dataset.selectedDay = selectedKey;
+  $('month').textContent = names[month] + ' ' + first.getFullYear();
+  $('brew').textContent = brews[month];
+  $('prev').disabled = month === 0;
+  $('next').disabled = month === names.length - 1;
+  $('months').replaceChildren(...names.map((name, index) => {
+    const button = document.createElement('button');
+    button.textContent = name.slice(0, 3);
+    button.className = index === month ? 'active' : '';
+    button.onclick = () => go(index);
+    return button;
+  }));
+
+  const cells = Array.from({length: (first.getDay() + 6) % 7}, () => document.createElement('div'));
+  let total = 0;
+  let available = 0;
+  let configured = 0;
+  for (let day = 1; day <= last; day++) {
+    const row = days?.get(key(date(month, day)));
+    const button = document.createElement('button');
+    button.className = 'day' + (row ? ' h' + Math.ceil(row.available_minutes / 60) : '') +
+      (day === selected ? ' selected' : '');
+    const number = document.createElement('b');
+    number.textContent = day;
+    const hours = document.createElement('span');
+    hours.textContent = row ? showTime(row.available_minutes) : '—';
+    button.append(number, hours);
+    const label = row ? hours.textContent + ', ' + row.status : 'No availability data';
+    button.setAttribute('aria-label', day + ' ' + names[month] + ', ' + label);
+    button.onclick = () => selectDay(day);
+    cells.push(button);
+    if (row) {
+      configured++;
+      total += row.available_minutes;
+      if (row.available_minutes > 0) available++;
+    }
+  }
+  $('days').replaceChildren(...cells);
+  $('total').textContent = configured ? showTime(total) : '—';
+  $('count').textContent = configured ? available : '—';
+  const remaining = window.catyWeeklyCapacity?.get(key(monday));
+  $('weekly').textContent = remaining === undefined ? '—' : showTime(remaining);
+  $('date').textContent = chosen.toLocaleDateString('en-IN', {weekday: 'long', day: 'numeric', month: 'long'});
+  const row = days?.get(selectedKey);
+  $('event').textContent = row ? (row.status === 'confirmed' ? 'Confirmed' : 'Tentative') : 'No availability published';
+  $('hours').textContent = row ? showTime(row.available_minutes) : '—';
+  $('quote').textContent = quotes[selected % quotes.length];
+  hat();
+}
+
+$('prev').onclick = () => go(month - 1);
+$('next').onclick = () => go(month + 1);
+
 function hat(){let winter=month<2; $('hat').innerHTML=winter?`<path d="M60 84Q55 32 94 32Q128 32 137 84Z" fill="${month===0?'#ad6057':'#82977a'}"/><rect x="55" y="76" width="86" height="13" rx="6" fill="#f0d8b9"/><circle cx="94" cy="30" r="10" fill="#f0d8b9"/><path d="M132 129q17 9 30-3l3 11q-17 13-32 1z" fill="#ad6057"/><rect x="153" y="135" width="12" height="22" rx="3" fill="#ad6057"/>`:month===2?'<path d="M120 76l-18-12v24l18-12 18-12v24z" fill="#bd7789"/>':month===3?'<circle cx="125" cy="76" r="12" fill="#e5a6b7"/><circle cx="125" cy="76" r="5" fill="#f7d78a"/>':month===4?'<path d="M65 82Q70 40 100 42Q127 42 135 82Z" fill="#e4c47f"/><ellipse cx="100" cy="83" rx="57" ry="8" fill="#d5ae68"/>':'<path d="M59 88Q48 42 97 42Q145 42 142 88L130 81Q100 55 70 87Z" fill="#e4c47f"/>'}
 $('appearance').value=read('appearance','auto');function appearance(){let hour=+new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'numeric',hourCycle:'h23'}).format(new Date());let a=$('appearance').value;document.body.classList.toggle('dark',a==='dark'||a==='auto'&&(hour>=18||hour<6));save('appearance',a)}$('appearance').onchange=appearance;appearance();setInterval(appearance,60000);for(let i=0;i<60;i++){let r=document.createElement('div');r.className='drop';r.style.left=(i*37%100)+'%';r.style.animationDelay=-(i%17)/10+'s';$('rain').append(r)}
+window.addEventListener('caty-availability', render);
 render();
 window.addEventListener('caty-availability',render);

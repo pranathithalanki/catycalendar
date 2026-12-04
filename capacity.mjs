@@ -2,8 +2,8 @@ const calendarDate = new Intl.DateTimeFormat('en', {
   timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
 });
 
-export function todayInCalendar() {
-  const parts = Object.fromEntries(calendarDate.formatToParts(new Date()).map(({type, value}) => [type, value]));
+export function todayInCalendar(now = new Date()) {
+  const parts = Object.fromEntries(calendarDate.formatToParts(now).map(({type, value}) => [type, value]));
   return parts.year + '-' + parts.month + '-' + parts.day;
 }
 

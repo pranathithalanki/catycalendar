@@ -53,10 +53,30 @@ $$;
 
 set local role anon;
 do $$
+declare
+  snapshot jsonb := public.calendar_public_availability();
 begin
+  if jsonb_typeof(snapshot->'days') is distinct from 'array'
+    or jsonb_typeof(snapshot->'weeks') is distinct from 'array'
+    or snapshot - 'days' - 'weeks' <> '{}'::jsonb
+    or jsonb_array_length(snapshot->'days') = 0
+    or jsonb_array_length(snapshot->'weeks') = 0
+    or exists (select 1 from jsonb_array_elements(snapshot->'days') as d(row)
+      where not (row ?& array['date', 'available_minutes', 'status'])
+        or row - 'date' - 'available_minutes' - 'status' <> '{}'::jsonb)
+    or exists (select 1 from jsonb_array_elements(snapshot->'weeks') as w(row)
+      where not (row ?& array['week_start', 'remaining_minutes'])
+        or row - 'week_start' - 'remaining_minutes' <> '{}'::jsonb)
+    then raise exception 'Unexpected public availability projection.';
+  end if;
+  if has_table_privilege('public.tasks', 'select')
+    or has_table_privilege('public.monthly_notes', 'select')
+    or has_function_privilege('public.calendar_email_snapshot()', 'execute')
+    then raise exception 'Anonymous role has private calendar privileges.';
+  end if;
   begin
     perform 1 from public.availability_days;
-    raise exception 'Anonymous role could read availability.';
+    raise exception 'Anonymous role could read the underlying availability table.';
   exception when insufficient_privilege then null;
   end;
   begin

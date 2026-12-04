@@ -29,6 +29,20 @@
 .workflow [role="status"]:empty { display: none; }
 .workflow button:disabled { cursor: wait; opacity: .65; }
 
-.calendar[hidden], .workflow [hidden], .workflow[hidden] { display: none !important; }
+[hidden] { display: none !important; }
 .workflow select { min-height: 44px; width: 100%; }
+
+#work-dashboard .effort-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+#work-dashboard > button { margin-top: .75rem; }
+#my-cafe > label { display: inline-block; margin: .75rem 0; }
+#my-cafe .notelabel { display: block; margin-top: .75rem; }
+#my-cafe textarea { display: block; width: 100%; min-height: 6rem; margin-bottom: .5rem; }
+#my-cafe [role="status"]:empty { display: none; }
 

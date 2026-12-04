@@ -11,32 +11,70 @@ const minutes = document.querySelector('#availability-minutes');
 const certainty = document.querySelector('#availability-certainty');
 const save = editor.querySelector('button');
 const calendar = document.querySelector('.calendar');
+const publicMessage = document.querySelector('#calendar-data-message');
 const workspace = document.querySelector('#task-workspace');
+const dashboard = document.querySelector('#work-dashboard');
+const cafe = document.querySelector('#my-cafe');
+const cafeContent = document.querySelector('#cafe-content');
+const dashboardTitle = dashboard.querySelector('h2');
+const workLink = document.querySelector('#work-link');
+const testEmail = document.querySelector('#calendar-test-email');
+const emailMessage = document.querySelector('#calendar-email-message');
 let client;
 let taskWorkspace;
 let days = new Map();
 let selectedDate = calendar.dataset.selectedDay;
 let version = 0;
 let saving = false;
+let role;
+let publicConfig;
+let publicVersion = 0;
 
-function showCalendar(rows) {
-  days = new Map(rows.map(row => [row.date, row]));
-  window.catyAvailability = new Map(rows.map(row => [row.date, row.available_minutes]));
-  window.catyAvailabilityStatus = new Map(rows.map(row => [row.date, row.status]));
-  window.dispatchEvent(new Event('caty-availability'));
-  calendar.hidden = false;
-  taskWorkspace?.refreshCapacity?.();
+function showAccount() {
+  const owner = role === 'owner';
+  const canSubmit = owner || role === 'teammate';
+  editor.hidden = cafe.hidden = cafeContent.hidden = testEmail.hidden = !owner;
+  dashboard.hidden = workLink.hidden = !canSubmit;
+  dashboardTitle.textContent = workLink.textContent = owner ? 'Work Dashboard' : 'Request a task';
 }
 
-function clearCalendar() {
+async function refreshPublic() {
+  const current = ++publicVersion;
+  try {
+    const {projectUrl, publishableKey} = publicConfig;
+    const response = await fetch(projectUrl + '/rest/v1/rpc/calendar_public_availability', {
+      headers: {apikey: publishableKey}, cache: 'no-store'
+    });
+    if (!response.ok) throw new Error('Availability unavailable');
+    const payload = await response.json();
+    if (current !== publicVersion) return;
+    const nextDays = new Map(payload.days.map(row => [row.date, row]));
+    const nextWeeks = new Map(payload.weeks.map(row => [row.week_start, row.remaining_minutes]));
+    const previous = days.get(selectedDate);
+    const selected = nextDays.get(selectedDate);
+    days = nextDays;
+    window.catyAvailability = days;
+    window.catyWeeklyCapacity = nextWeeks;
+    window.dispatchEvent(new Event('caty-availability'));
+    if (previous?.available_minutes !== selected?.available_minutes || previous?.status !== selected?.status) {
+      fillEditor(selectedDate);
+    }
+    taskWorkspace?.refreshCapacity?.();
+    publicMessage.textContent = days.size ? '' : 'No availability has been published.';
+  } catch {
+    if (current === publicVersion) {
+      publicMessage.textContent = days.size ? 'Could not refresh availability. Reload to try again.'
+        : 'Could not load shared availability. Reload to try again.';
+    }
+  }
+}
+
+function clearAccount() {
   taskWorkspace?.dispose();
   taskWorkspace = undefined;
-  calendar.hidden = true;
-  editor.hidden = true;
-  days.clear();
-  window.catyAvailability = null;
-  window.catyAvailabilityStatus = null;
-  window.dispatchEvent(new Event('caty-availability'));
+  role = undefined;
+  showAccount();
+  emailMessage.textContent = '';
 }
 
 function fillEditor(day) {
@@ -49,7 +87,7 @@ function fillEditor(day) {
 
 async function refresh(success = '') {
   const current = ++version;
-  clearCalendar();
+  clearAccount();
   signIn.hidden = true;
   signOut.hidden = true;
   account.textContent = '';
@@ -61,7 +99,7 @@ async function refresh(success = '') {
     if (current !== version) return;
     if (!session) {
       signIn.hidden = false;
-      message.textContent = success || 'Sign in to view your shared calendar.';
+      message.textContent = success || 'Sign in to use your calendar account.';
       return;
     }
 
@@ -74,26 +112,24 @@ async function refresh(success = '') {
     if (memberError) throw memberError;
     if (current !== version) return;
     if (!['owner', 'viewer', 'teammate'].includes(member?.role)) {
-      message.textContent = 'This account has no calendar access.';
+      message.textContent = 'This account can browse public availability.';
       return;
     }
 
-    const {data: rows, error} = await client.from('availability_days')
-      .select('date,available_minutes,status').order('date');
-    if (error) throw error;
-    if (current !== version) return;
     account.textContent = user.email + ' (' + member.role + ')';
-    showCalendar(rows);
-    editor.hidden = member.role !== 'owner';
+    role = member.role;
+    if (role === 'owner' || role === 'teammate') {
+      taskWorkspace = mountTaskWorkspace(client, user, role, workspace, cafeContent, () =>
+        [...days.values()].map(row => ({day: row.date, minutes: row.available_minutes})), selectedDate, refreshPublic);
+    }
     fillEditor(selectedDate);
-    taskWorkspace = mountTaskWorkspace(client, user, member.role, workspace, () =>
-      [...days.values()].map(row => ({day: row.date, minutes: row.available_minutes})), selectedDate);
-    message.textContent = [success, rows.length ? '' : 'No availability dates have been configured.'].filter(Boolean).join(' ');
+    showAccount();
+    message.textContent = success;
   } catch {
     if (current !== version) return;
     signIn.hidden = false;
     signOut.hidden = false;
-    message.textContent = 'Could not load the shared calendar. Sign in again or reload to retry.';
+    message.textContent = 'Could not verify your account. Sign in again or reload to retry.';
   }
 }
 
@@ -127,7 +163,7 @@ signIn.onsubmit = async event => {
 
 signOut.onclick = async () => {
   ++version;
-  clearCalendar();
+  clearAccount();
   signIn.hidden = true;
   account.textContent = '';
   signOut.disabled = true;
@@ -142,11 +178,32 @@ signOut.onclick = async () => {
   }
 };
 
+testEmail.onclick = async () => {
+  if (role !== 'owner' || testEmail.disabled) return;
+  const current = version;
+  testEmail.disabled = true;
+  emailMessage.textContent = 'Sending test email…';
+  try {
+    const {data, error} = await client.auth.getSession();
+    if (error || !data.session) throw new Error('Sign in again to send a test email.');
+    const response = await fetch('./api/calendar-email', {
+      method: 'POST', headers: {Authorization: 'Bearer ' + data.session.access_token}
+    });
+    const {message} = await response.json();
+    if (current === version) emailMessage.textContent = message;
+  } catch (error) {
+    if (current === version) emailMessage.textContent = error instanceof SyntaxError || error instanceof TypeError
+      ? 'Could not reach the email service. Try again.' : error.message;
+  } finally {
+    testEmail.disabled = false;
+  }
+};
+
 editor.onsubmit = async event => {
   event.preventDefault();
   const day = selectedDate;
   const previous = days.get(day);
-  if (!previous || saving) return;
+  if (role !== 'owner' || !previous || saving) return;
   saving = true;
   const current = version;
   save.disabled = true;
@@ -159,12 +216,17 @@ editor.onsubmit = async event => {
     if (current !== version) return;
     if (error) throw error;
     if (!row) {
-      await refresh();
-      if (!editor.hidden) message.textContent = 'Availability changed elsewhere. Review the latest values and try again.';
+      await refreshPublic();
+      if (current === version && role === 'owner') message.textContent = 'Availability changed elsewhere. Review the latest values and try again.';
       return;
     }
     days.set(day, row);
-    showCalendar([...days.values()]);
+    window.catyAvailability = days;
+    window.catyWeeklyCapacity = null;
+    window.dispatchEvent(new Event('caty-availability'));
+    taskWorkspace?.refreshCapacity?.();
+    await refreshPublic();
+    if (current !== version) return;
     fillEditor(selectedDate);
     message.textContent = 'Availability saved for ' + day + '.';
   } catch {
@@ -178,21 +240,27 @@ editor.onsubmit = async event => {
 async function connect() {
   try {
     const response = await fetch('./api/calendar-config', {cache: 'no-store'});
-    if (!response.ok || !window.supabase) throw new Error('Connection unavailable');
+    if (!response.ok) throw new Error('Connection unavailable');
     const {projectUrl, publishableKey} = await response.json();
+    publicConfig = {projectUrl, publishableKey};
+    void refreshPublic();
+    if (!window.supabase) {
+      message.textContent = 'Sign-in is temporarily unavailable. Reload to try again.';
+      return;
+    }
     client = window.supabase.createClient(projectUrl, publishableKey, {
       auth: {detectSessionInUrl: false}
     });
     client.auth.onAuthStateChange(event => {
       if (event === 'SIGNED_OUT' && !signOut.disabled) {
         ++version;
-        clearCalendar();
+        clearAccount();
         setTimeout(refresh, 0);
       }
     });
     await refresh();
   } catch {
-    message.textContent = 'Shared availability requires a configured CatyCalendar server.';
+    publicMessage.textContent = 'Shared availability requires a configured CatyCalendar server.';
   }
 }
 
