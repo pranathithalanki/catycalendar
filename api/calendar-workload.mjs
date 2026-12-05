@@ -85,8 +85,11 @@ export default {
     try {
       if (request.method === 'GET') {
         const snapshot = await rpc(database(), 'calendar_workload_snapshot');
-        snapshot.availability = await adjustedAvailability(snapshot.availability);
-        return reply(200, publicWorkload(snapshot));
+        const calendar = await adjustedAvailability(snapshot.availability);
+        snapshot.availability = calendar.availability;
+        const result = publicWorkload(snapshot);
+        if (calendar.warning) result.warning = calendar.warning;
+        return reply(200, result);
       }
       const origin = request.headers.get('origin');
       if ((origin && origin !== new URL(request.url).origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
@@ -103,9 +106,11 @@ export default {
       switch (outcome) {
         case 'received': {
           const snapshot = await rpc(db, 'calendar_workload_snapshot');
-          snapshot.availability = await adjustedAvailability(snapshot.availability);
+          const calendar = await adjustedAvailability(snapshot.availability);
+          snapshot.availability = calendar.availability;
           const feasibility = projectRequest(schedule(snapshot).days, payload.due_date, payload.effort_minutes);
-          return reply(200, {message: 'Request received for owner approval. New requests are pending.', feasibility});
+          return reply(200, {message: 'Request received for owner approval. New requests are pending.', feasibility,
+            ...(calendar.warning ? {warning: calendar.warning} : {})});
         }
         case 'rate_limited': return reply(429, {message: 'The hourly request limit was reached. Try again later.'}, {'Retry-After': '3600'});
         case 'duplicate': return reply(409, {message: 'An identical request was already submitted recently.'});

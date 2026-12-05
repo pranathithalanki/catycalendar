@@ -126,12 +126,18 @@ export function busyMinutes(events, overrides, startDay, endDay) {
   }));
 }
 export async function adjustedAvailability(availability) {
-  const ownerRows = await db()('/rest/v1/calendar_members?role=eq.owner&select=user_id');
+  let ownerRows;
+  try {
+    ownerRows = await db()('/rest/v1/calendar_members?role=eq.owner&select=user_id');
+  } catch (error) {
+    console.error('Google Calendar owner lookup failed', error.name, error.status ?? '');
+    return {availability, warning: 'Google Calendar blocking could not be applied; baseline availability is shown.'};
+  }
   const ownerId = ownerRows[0]?.user_id;
-  if (!ownerId || !availability.length) return availability;
+  if (!ownerId || !availability.length) return {availability};
   let token;
-  try { token = await accessToken(ownerId); } catch { return availability; }
-  if (!token) return availability;
+  try { token = await accessToken(ownerId); } catch { return {availability}; }
+  if (!token) return {availability};
   const start = availability[0].day, end = availability[availability.length - 1].day;
   const [sy, sm, sd] = start.split('-').map(Number), [ey, em, ed] = end.split('-').map(Number);
   const timeMin = new Date(Date.UTC(sy, sm - 1, sd, 3, 30)).toISOString();
@@ -140,10 +146,10 @@ export async function adjustedAvailability(availability) {
   try { [events, overrideRows] = await Promise.all([
     listEvents(token, timeMin, timeMax),
     db()('/rest/v1/google_calendar_event_overrides?select=event_id,event_date&owner_id=eq.' + ownerId + '&event_date=gte.' + start + '&event_date=lte.' + end)
-  ]); } catch { return availability; }
+  ]); } catch { return {availability}; }
   const overrides = new Set(overrideRows.map(row => row.event_id + ':' + row.event_date));
   const busy = busyMinutes(events, overrides, start, end);
-  return availability.map(row => ({...row, minutes: Math.max(0, row.minutes - (busy.get(row.day) ?? 0))}));
+  return {availability: availability.map(row => ({...row, minutes: Math.max(0, row.minutes - (busy.get(row.day) ?? 0))}))};
 }
 export async function revokeGoogleAccess(ownerId) {
   const token = await accessToken(ownerId);

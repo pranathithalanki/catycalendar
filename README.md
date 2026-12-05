@@ -27,7 +27,7 @@ Click a calendar date to see work scheduled for that day, deadlines falling on t
 
 1. Copy `.env.example` to `.env.local`. Fill in `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and the server-only `CATY_SUPABASE_SECRET` for the same development project. Add the email settings in [EMAIL-SETUP.md](EMAIL-SETUP.md) to use real mail.
 2. Run `npx vercel dev` and open the local address shown. For a fresh Supabase test project, apply the migrations in order and optionally use `supabase/seed.sql` to load the December 2026 through May 2027 calendar. Create a confirmed Auth user and register its UUID in `public.calendar_members` as the single owner.
-3. For the existing project, link the intended Supabase project and confirm that the dry run lists `202612050001_google_calendar.sql` (and any other migrations not yet applied).
+3. For the existing project, link the intended Supabase project and confirm that the dry run lists `202612050002_calendar_members_service_role_read.sql` (plus `202612050001_google_calendar.sql` if it has not yet been applied, and any other pending migrations).
 
    ```powershell
    supabase link --project-ref <project-ref>

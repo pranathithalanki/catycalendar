@@ -92,7 +92,7 @@ async function refreshPublic() {
     if (current !== publicVersion) return;
     const changed = JSON.stringify(payload) !== JSON.stringify(workload);
     if (!changed) {
-      publicMessage.textContent = days.size ? '' : 'No availability has been published.';
+      publicMessage.textContent = payload.warning || (days.size ? '' : 'No availability has been published.');
       return;
     }
     const nextDays = new Map(payload.days.map(row => [row.date, row]));
@@ -114,7 +114,7 @@ async function refreshPublic() {
     renderPublicWorkload(workload);
     renderPublicDay(workload, selectedDate);
     if (availabilityChanged) taskWorkspace?.refreshCapacity?.();
-    publicMessage.textContent = days.size ? '' : 'No availability has been published.';
+    publicMessage.textContent = payload.warning || (days.size ? '' : 'No availability has been published.');
   } catch {
     if (current === publicVersion) {
       publicMessage.textContent = days.size ? 'Could not refresh availability. Reload to try again.'
