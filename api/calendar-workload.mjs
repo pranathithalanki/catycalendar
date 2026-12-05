@@ -2,6 +2,7 @@ import {createHmac} from 'node:crypto';
 import {isIP} from 'node:net';
 import {planCapacity, projectRequest, todayInCalendar, weekStart} from '../capacity.mjs';
 import {database, rpc, setting} from './_supabase-server.mjs';
+import {adjustedAvailability} from './_google-calendar.mjs';
 
 function reply(status, data, headers = {}) {
   return Response.json(data, {status, headers: {'Cache-Control': 'no-store', ...headers}});
@@ -84,6 +85,7 @@ export default {
     try {
       if (request.method === 'GET') {
         const snapshot = await rpc(database(), 'calendar_workload_snapshot');
+        snapshot.availability = await adjustedAvailability(snapshot.availability);
         return reply(200, publicWorkload(snapshot));
       }
       const origin = request.headers.get('origin');
@@ -101,6 +103,7 @@ export default {
       switch (outcome) {
         case 'received': {
           const snapshot = await rpc(db, 'calendar_workload_snapshot');
+          snapshot.availability = await adjustedAvailability(snapshot.availability);
           const feasibility = projectRequest(schedule(snapshot).days, payload.due_date, payload.effort_minutes);
           return reply(200, {message: 'Request received for owner approval. New requests are pending.', feasibility});
         }

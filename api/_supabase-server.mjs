@@ -21,8 +21,8 @@ export function database() {
   const secret = setting('CATY_SUPABASE_SECRET');
   const headers = {apikey: secret, 'Content-Type': 'application/json'};
   if (secret.startsWith('eyJ')) headers.Authorization = 'Bearer ' + secret;
-  return (path, {method = 'GET', body} = {}) => api(new URL(path, project), {
-    method, headers, body: body === undefined ? undefined : JSON.stringify(body)
+  return (path, {method = 'GET', body, headers: extraHeaders = {}} = {}) => api(new URL(path, project), {
+    method, headers: {...headers, ...extraHeaders}, body: body === undefined ? undefined : JSON.stringify(body)
   });
 }
 

@@ -75,6 +75,7 @@ test('assignment endpoint validates requests, maps limits and duplicates, and re
   });
   let outcome = 'received';
   const databaseFetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.pathname.endsWith('/calendar_members')) return Response.json([]);
     if (url.pathname.endsWith('/submit_public_calendar_task')) {
       const payload = JSON.parse(options.body);
       assert.equal(payload.effort_minutes, 90);

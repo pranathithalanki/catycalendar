@@ -20,6 +20,11 @@ const cafe = document.querySelector('#my-cafe');
 const cafeContent = document.querySelector('#cafe-content');
 const testEmail = document.querySelector('#calendar-test-email');
 const emailMessage = document.querySelector('#calendar-email-message');
+const googleIntegration = document.querySelector('#google-calendar-integration');
+const googleMessage = document.querySelector('#google-calendar-message');
+const googleConnect = document.querySelector('#google-calendar-connect');
+const googleDisconnect = document.querySelector('#google-calendar-disconnect');
+const googleEvents = document.querySelector('#google-calendar-events');
 let client;
 let taskWorkspace;
 let days = new Map();
@@ -35,6 +40,47 @@ function showAccount() {
   editor.hidden = cafe.hidden = cafeContent.hidden = testEmail.hidden = !owner;
   privateWorkspace.hidden = !owner;
   publicRequest.hidden = owner;
+  googleIntegration.hidden = !owner;
+}
+
+function eventRange() {
+  const dates = [...days.keys()].sort();
+  if (dates.length) return [dates[0], dates.at(-1)];
+  const start = new Date(), end = new Date(start); end.setDate(end.getDate() + 90);
+  return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)];
+}
+
+async function loadGoogleEvents() {
+  if (role !== 'owner') return;
+  const [start, end] = eventRange();
+  try {
+    const {data: {session}} = await client.auth.getSession();
+    const response = await fetch('./api/google-calendar?start=' + start + '&end=' + end, {headers: {Authorization: 'Bearer ' + session.access_token}, cache: 'no-store'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    googleConnect.hidden = result.connected;
+    googleDisconnect.hidden = !result.connected;
+    googleMessage.textContent = result.connected ? 'Connected. Events during 9 AM–6 PM Asia/Kolkata reduce daily availability.' : 'Connect your primary Google Calendar to block busy time.';
+    googleEvents.replaceChildren();
+    if (!result.connected) return;
+    if (!result.events.length) { const empty = document.createElement('p'); empty.textContent = 'No events in the published availability range.'; googleEvents.append(empty); return; }
+    for (const item of result.events) {
+      const row = document.createElement('p'), label = document.createElement('span'), toggle = document.createElement('button');
+      label.textContent = item.date + ' · ' + item.title + (item.allDay ? ' · All day' : '');
+      toggle.type = 'button'; toggle.textContent = item.overridden ? 'Restore block' : 'Do not block';
+      toggle.onclick = async () => {
+        toggle.disabled = true;
+        try {
+          const {data: {session}} = await client.auth.getSession();
+          const response = await fetch('./api/google-calendar', {method: 'POST', headers: {Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'override', eventId: item.id, date: item.date, overridden: !item.overridden})});
+          const result = await response.json(); if (!response.ok) throw new Error(result.message);
+          googleMessage.textContent = result.message; await refreshPublic(); await loadGoogleEvents();
+        } catch (error) { googleMessage.textContent = error.message || 'Could not update this event.'; }
+        finally { toggle.disabled = false; }
+      };
+      row.append(label, document.createTextNode(' '), toggle); googleEvents.append(row);
+    }
+  } catch (error) { googleMessage.textContent = error.message || 'Could not load Google Calendar.'; }
 }
 
 async function refreshPublic() {
@@ -132,6 +178,7 @@ async function refresh(success = '') {
     }
     fillEditor(selectedDate);
     showAccount();
+    if (role === 'owner') void loadGoogleEvents();
     message.textContent = success;
   } catch {
     if (current !== version) return;
@@ -241,6 +288,29 @@ editor.onsubmit = async event => {
   }
 };
 
+googleConnect.onclick = async () => {
+  googleConnect.disabled = true;
+  googleMessage.textContent = 'Opening Google authorization…';
+  try {
+    const {data: {session}} = await client.auth.getSession();
+    const response = await fetch('./api/google-oauth-start', {method: 'POST', headers: {Authorization: 'Bearer ' + session.access_token}});
+    const result = await response.json(); if (!response.ok) throw new Error(result.message);
+    window.location.assign(result.url);
+  } catch (error) { googleMessage.textContent = error.message || 'Could not start Google authorization.'; }
+  finally { googleConnect.disabled = false; }
+};
+
+googleDisconnect.onclick = async () => {
+  googleDisconnect.disabled = true;
+  try {
+    const {data: {session}} = await client.auth.getSession();
+    const response = await fetch('./api/google-calendar', {method: 'POST', headers: {Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'disconnect'})});
+    const result = await response.json(); if (!response.ok) throw new Error(result.message);
+    googleMessage.textContent = result.message; await refreshPublic(); await loadGoogleEvents();
+  } catch (error) { googleMessage.textContent = error.message || 'Could not disconnect Google Calendar.'; }
+  finally { googleDisconnect.disabled = false; }
+};
+
 async function connect() {
   try {
     const response = await fetch('./api/calendar-config', {cache: 'no-store'});
@@ -261,6 +331,12 @@ async function connect() {
       }
     });
     await refresh();
+    const status = new URLSearchParams(location.search).get('google_calendar');
+    if (status) {
+      googleMessage.textContent = status === 'connected' ? 'Google Calendar connected.' :
+        status === 'denied' ? 'Google authorization was cancelled.' : 'Google Calendar connection failed.';
+      history.replaceState(null, '', location.pathname + location.hash);
+    }
   } catch {
     message.textContent = 'Sign-in requires a configured CatyCalendar server.';
   }
@@ -276,5 +352,7 @@ function syncCalendar() {
   void taskWorkspace?.refreshTasks?.();
 }
 window.addEventListener('focus', syncCalendar);
+window.addEventListener('focus', () => void loadGoogleEvents());
 document.addEventListener('visibilitychange', syncCalendar);
 setInterval(syncCalendar, 30000);
+setInterval(() => void loadGoogleEvents(), 5 * 60 * 1000);
