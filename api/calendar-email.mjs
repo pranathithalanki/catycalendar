@@ -1,5 +1,6 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {api, database, rpc, setting} from './_supabase-server.mjs';
+import {sendGmail} from './_gmail.mjs';
 import {addDays, describeFeasibility, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart} from '../capacity.mjs';
 
 async function ownerAccess(authorization) {
@@ -46,7 +47,7 @@ export function summarize(snapshot, today, weeklyCommitment) {
     const day = addDays(start, index);
     const row = byDay.get(day);
     if (!row) return day + '  No availability configured';
-    return day + '  ' + formatEffort(row.minutes) + ' available (' + row.status + ')';
+    return day + '  ' + formatEffort(row.minutes) + ' available';
   });
   const upcoming = accepted.filter(task => task.deadline >= today && task.deadline <= end)
     .sort((a, b) => a.deadline.localeCompare(b.deadline))
@@ -60,10 +61,12 @@ export function summarize(snapshot, today, weeklyCommitment) {
   return {start, risks, text: [
     'CatyCalendar availability for ' + start + ' through ' + end + ' (IST)', '',
     ...daily, '',
-    'Total weekly availability  ' + formatEffort(total),
-    'Committed this week  ' + formatEffort(future - remaining),
-    'Remaining weekly capacity  ' + formatEffort(remaining), '',
-    'Upcoming deadlines this week', ...(upcoming.length ? upcoming : ['No upcoming deadlines.'])
+    'Total available this week  ' + formatEffort(total),
+    'Time already planned  ' + formatEffort(future - remaining),
+    'Time left after planned work  ' + formatEffort(remaining), '',
+    'Work due this week', ...(upcoming.length ? upcoming : ['No work is due this week.']), '',
+    'Needs attention', ...(Object.values(risks).length ? Object.values(risks) : ['Nothing is currently short on time.']), '',
+    'This summary reflects the latest availability and commitments.'
   ].join('\n')};
 }
 
@@ -79,24 +82,37 @@ function deadlineRisks(accepted, details, titleFor) {
     if (title && feasibility.shortfall > 0) {
       risks['task-' + task.id] = 'Due ' + task.deadline + ' — ' +
         oneLine(title) + ' — ' + formatEffort(feasibility.required) + ' remaining — ' +
-        describeFeasibility(feasibility);
+        describeFeasibility(feasibility) + '. Please review the deadline, remaining effort, or available work time.';
     }
   }
   return risks;
 }
 
-function weeklyDue(now) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata', weekday: 'short', hour: 'numeric', hourCycle: 'h23'
-  }).formatToParts(now);
-  return parts.find(part => part.type === 'weekday').value === 'Mon' &&
-    Number(parts.find(part => part.type === 'hour').value) >= 9;
-}
-
 const alertSubject = 'CatyCalendar capacity alert';
 
+async function processPendingEvaluations(db) {
+  let processed = 0;
+  for (let batch = 0; batch < 5; batch++) {
+    const events = await rpc(db, 'claim_calendar_email_evaluation_events', {batch_size: 10});
+    if (!events.length) break;
+    for (const event of events) {
+      try {
+        await runEmail(db, 'evaluate', event.snapshot);
+        await db('/rest/v1/calendar_email_evaluation_events?id=eq.' + encodeURIComponent(event.event_id) + '&processed_at=is.null', {
+          method: 'PATCH', body: {processed_at: new Date().toISOString(), lease_until: null}
+        });
+        processed++;
+      } catch (error) {
+        // The claim lease expires and makes this event retryable. Keep processing
+        // the remaining independently leased events in this batch.
+        console.error('Calendar email event failed', error.name, error.status ?? '');
+      }
+    }
+  }
+  return processed;
+}
+
 async function sendQueued(db, scope, recipient, accepts, limit) {
-  const resendKey = setting('CATY_RESEND_API_KEY');
   let sent = 0;
   for (let i = 0; i < limit; i++) {
     const [mail] = await rpc(db, 'claim_calendar_email', {mail_scope: scope});
@@ -107,12 +123,9 @@ async function sendQueued(db, scope, recipient, accepts, limit) {
       await db('/rest/v1/calendar_email_queue?id=eq.' + mail.id, {method: 'PATCH', body: {payload: null}});
       continue;
     }
-    await api('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {Authorization: 'Bearer ' + resendKey, 'Content-Type': 'application/json',
-        'Idempotency-Key': 'catycalendar-' + mail.id},
-      body: JSON.stringify(mail.payload)
-    });
+    // Gmail has no provider idempotency key. Queue claims serialize attempts, but
+    // a timeout after Gmail accepts a message can still make a later retry duplicate it.
+    await sendGmail(mail.payload);
     await db('/rest/v1/calendar_email_queue?id=eq.' + mail.id, {
       method: 'PATCH', body: {sent_at: new Date().toISOString(), payload: null}
     });
@@ -147,11 +160,10 @@ async function sendTeamAlerts(db, snapshot, from, ownerEmail, availabilityLink) 
   }
 }
 
-async function runEmail(db, test) {
-  const from = setting('CATY_EMAIL_FROM');
+async function runEmail(db, mode, eventSnapshot = null) {
   const ownerEmail = emailAddress(setting('CATY_EMAIL_TO'));
   const production = process.env.VERCEL_ENV === 'production';
-  const scope = test ? 'test' : production ? 'production' : 'preview';
+  const scope = mode === 'test' ? 'test' : production ? 'production' : 'preview';
   const site = new URL(setting('CATY_SITE_URL'));
   if (site.protocol !== 'https:' && !(site.protocol === 'http:' && site.hostname === 'localhost')) {
     throw new Error('Invalid CatyCalendar site URL.');
@@ -160,26 +172,38 @@ async function runEmail(db, test) {
   const commitment = Number(process.env.CATY_WEEKLY_COMMITMENT_MINUTES ?? 600);
   if (!Number.isInteger(commitment) || commitment < 1 || commitment > 10080) throw new Error('Invalid weekly commitment.');
 
-  const snapshot = await rpc(db, 'calendar_email_snapshot');
+  if (mode === 'retry') await processPendingEvaluations(db);
+  const snapshot = eventSnapshot ?? await rpc(db, 'calendar_email_snapshot');
+  if (mode === 'retry') {
+    let sent = await sendQueued(db, scope, ownerEmail, () => true, 10);
+    if (production && process.env.CATY_DEADLINE_ALERT_MODE === 'team') {
+      const allowed = new Set(snapshot.recipients ?? []);
+      const recipients = [...new Set((process.env.CATY_DEADLINE_ALERT_RECIPIENTS ?? '').split(',')
+        .filter(value => value.trim()).map(emailAddress))]
+        .filter(address => address !== ownerEmail && allowed.has(address));
+      for (const recipient of recipients) {
+        const teamScope = 'production-deadline-' + createHash('sha256').update(recipient).digest('hex');
+        sent += await sendQueued(db, teamScope, recipient, payload => payload.subject === alertSubject, 10);
+      }
+    }
+    return sent;
+  }
   const summary = summarize(snapshot, todayInCalendar(new Date(snapshot.observed_at)), commitment);
-  const base = {from, to: [ownerEmail]};
-  const weeklyEnabled = process.env.CATY_EMAIL_WEEKLY_SUMMARY === 'on';
-  const weeklyMail = test || (weeklyEnabled && weeklyDue(new Date(snapshot.observed_at))) ? {
-    ...base,
-    subject: (test ? '[Test] ' : '') + 'CatyCalendar availability for the week of ' + summary.start,
+  const base = {to: [ownerEmail]};
+  const weeklyMail = mode === 'test' || mode === 'weekly' ? {
+    ...base, subject: (mode === 'test' ? '[Test] ' : '') + 'Your CatyCalendar week: ' + summary.start,
     text: summary.text + '\n\n' + availabilityLink
   } : null;
 
-  const risks = weeklyEnabled ? summary.risks :
-    Object.fromEntries(Object.entries(summary.risks).filter(([key]) => key.startsWith('task-')));
+  const risks = mode === 'evaluate' ? Object.fromEntries(Object.entries(summary.risks).filter(([key]) => key.startsWith('task-'))) : null;
   await rpc(db, 'queue_calendar_email', {
     mail_scope: scope, weekly_key: 'week-' + summary.start, weekly_mail: weeklyMail, observed: snapshot.observed_at,
-    risks: test ? {} : risks, alert_mail: {...base, subject: alertSubject}, alert_links: availabilityLink
+    risks, alert_mail: {...base, subject: alertSubject}, alert_links: availabilityLink
   });
   const sent = await sendQueued(db, scope, ownerEmail, payload =>
-    test || weeklyEnabled || payload.subject === alertSubject, test ? 1 : 2);
-  if (!test && production && process.env.CATY_DEADLINE_ALERT_MODE === 'team') {
-    await sendTeamAlerts(db, snapshot, from, ownerEmail, availabilityLink);
+    mode === 'test' || mode === 'weekly' ? true : payload.subject === alertSubject, mode === 'test' ? 1 : 10);
+  if (mode === 'evaluate' && production && process.env.CATY_DEADLINE_ALERT_MODE === 'team') {
+    await sendTeamAlerts(db, snapshot, '', ownerEmail, availabilityLink);
   }
   return sent;
 }
@@ -203,12 +227,21 @@ export default {
     }
     try {
       const db = database();
+      let mode = 'retry';
       if (test) {
         const status = await ownerAccess(authorization);
         if (status !== 200) return reply(status, status === 403 ? 'Only the calendar owner can send a test email.' : 'Sign in again to send a test email.');
+        let action = 'test';
+        try { action = (await request.json()).action ?? action; } catch {}
+        if (!['test', 'event'].includes(action)) return reply(400, 'Invalid email action.');
+        if (action === 'event' && process.env.CATY_EMAIL_AUTOMATION !== 'on') return reply(503, 'Email automation is disabled.');
+        mode = action;
+      } else if (new URL(request.url).searchParams.get('weekly') === '1') {
+        mode = 'weekly';
       }
-      const sent = await runEmail(db, test);
-      if (!test) return reply(200, 'Scheduled email check completed.');
+      const sent = mode === 'event' ? await processPendingEvaluations(db) : await runEmail(db, mode);
+      if (!test) return reply(200, mode === 'weekly' ? 'Monday summary check completed.' : 'Queued email retry check completed.');
+      if (mode === 'event') return reply(200, 'Deadline alert check completed.');
       if (!sent) return reply(429, 'A test was recently requested. Wait before trying again.');
       return reply(200, 'Test email sent to the configured owner address.');
     } catch (error) {

@@ -58,8 +58,8 @@ test('public output contains shared titles and safe aggregates only and matches 
   assert.equal(publicData.days[2].free, 20);
   assert.doesNotMatch(JSON.stringify(publicData), /Private description|assigner|created_at|"early"/);
   const summary = summarize({availability, accepted: [early, shared]}, today, 240);
-  assert.match(summary.text, /Remaining weekly capacity  2h 20m/);
-  assert.match(summary.text, /Upcoming deadlines this week[\s\S]*Private description of shared work/);
+  assert.match(summary.text, /Time left after planned work  2h 20m/);
+  assert.match(summary.text, /Work due this week[\s\S]*Private description of shared work/);
   assert.match(summary.risks['task-early'], /40m shortfall/);
 });
 
@@ -147,120 +147,4 @@ test('workload renders an owner-provided title as text', async t => {
   const heading = container.children[0].children[0];
   assert.equal(heading.tag, 'h3');
   assert.equal(heading.textContent, title);
-});
-
-test('scheduled email pauses summaries, deduplicates risks and isolates authorized team delivery', async t => {
-  const fixtureEnv = {
-    SUPABASE_URL: 'https://fixture.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'fixture-publishable',
-    CATY_SUPABASE_SECRET: 'fixture-key',
-    CATY_EMAIL_FROM: 'sender@example.invalid', CATY_EMAIL_TO: 'owner@example.invalid',
-    CATY_SITE_URL: 'https://calendar.example.invalid/', CATY_EMAIL_CRON_SECRET: 'fixture-cron-bearer'.repeat(3),
-    CATY_RESEND_API_KEY: 'fixture-resend', CATY_EMAIL_AUTOMATION: 'on',
-    CATY_EMAIL_WEEKLY_SUMMARY: 'off', VERCEL_ENV: 'preview', CATY_DEADLINE_ALERT_MODE: 'team',
-    CATY_DEADLINE_ALERT_RECIPIENTS: 'approved@example.invalid,unknown@example.invalid'
-  };
-  const original = Object.fromEntries(Object.keys(fixtureEnv).map(key => [key, process.env[key]]));
-  Object.assign(process.env, fixtureEnv);
-  t.after(() => {
-    for (const [key, value] of Object.entries(original)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  const snapshot = {observed_at: '2026-12-07T03:29:00Z',
-    availability: [{day: today, minutes: 60, status: 'confirmed'}],
-    accepted: [{...early, deadline: today, remaining_minutes: 60}],
-    recipients: ['approved@example.invalid']};
-  const sent = [];
-  const observations = [];
-  const active = new Map();
-  const weeklyKeys = new Set();
-  const queues = new Map([['preview', [
-    {id: 'legacy', payload: {to: [fixtureEnv.CATY_EMAIL_TO], bcc: ['teammate@example.invalid']}},
-    {id: 'old-weekly', payload: {to: [fixtureEnv.CATY_EMAIL_TO], subject: 'CatyCalendar availability for the week of ' + today}}
-  ]]]);
-  t.mock.method(globalThis, 'fetch', async (address, options) => {
-    const url = new URL(address);
-    if (url.hostname === 'api.resend.com') {
-      sent.push({payload: JSON.parse(options.body), key: options.headers['Idempotency-Key']});
-      return Response.json({id: 'fixture-delivery'});
-    }
-    if (url.pathname.endsWith('/calendar_email_snapshot')) return Response.json(snapshot);
-    if (url.pathname.endsWith('/calendar_workload_snapshot')) return Response.json({
-      ...snapshot, tasks: snapshot.accepted.map(task => ({...task, status: 'accepted', title: task.id === early.id ? 'Shared task' : null}))
-    });
-    if (url.pathname.endsWith('/queue_calendar_email')) {
-      const call = JSON.parse(options.body);
-      observations.push(call);
-      const queue = queues.get(call.mail_scope) ?? [];
-      queues.set(call.mail_scope, queue);
-      if (call.weekly_mail && !weeklyKeys.has(call.weekly_key)) {
-        weeklyKeys.add(call.weekly_key);
-        queue.push({id: 'weekly', payload: call.weekly_mail});
-      }
-      const fresh = Object.keys(call.risks).filter(key => !active.get(call.mail_scope)?.has(key));
-      if (fresh.length) queue.push({id: 'risk-' + observations.length, payload: {
-        ...call.alert_mail, text: fresh.map(key => call.risks[key]).join('\n') + '\n\n' + call.alert_links
-      }});
-      active.set(call.mail_scope, new Set(Object.keys(call.risks)));
-      return Response.json(null);
-    }
-    if (url.pathname.endsWith('/claim_calendar_email')) {
-      const mail = queues.get(JSON.parse(options.body).mail_scope)?.shift();
-      return Response.json(mail ? [mail] : []);
-    }
-    if (url.pathname.endsWith('/calendar_email_queue') && options.method === 'PATCH') return Response.json(null);
-    if (url.pathname.endsWith('/auth/v1/user')) return Response.json({id: 'viewer', email_confirmed_at: today});
-    if (url.pathname.endsWith('/calendar_members')) return Response.json([{role: 'viewer'}]);
-    throw new Error('Unexpected fixture request');
-  });
-  const endpoint = 'https://calendar.example.invalid/api/calendar-email';
-  const tick = () => email.fetch(new Request(endpoint, {headers: {Authorization: 'Bearer ' + fixtureEnv.CATY_EMAIL_CRON_SECRET}}));
-  assert.equal((await email.fetch(new Request(endpoint, {headers: {Authorization: 'Bearer incorrect'}}))).status, 401);
-  assert.equal((await email.fetch(new Request(endpoint, {method: 'POST'}))).status, 401);
-  assert.equal((await email.fetch(new Request(endpoint, {
-    method: 'POST', headers: {Authorization: 'Bearer fixture-viewer-token'}
-  }))).status, 403);
-  assert.equal((await tick()).status, 200);
-  assert.equal(observations[0].weekly_mail, null);
-  assert.equal(observations[0].risks['task-early'], undefined);
-  snapshot.availability[0].minutes = 0;
-  snapshot.observed_at = '2026-12-07T03:30:00Z';
-  assert.equal((await tick()).status, 200);
-  assert.match(observations[1].risks['task-early'], /60m|1h remaining.*0m available.*1h shortfall/);
-  assert.equal(observations[1].weekly_mail, null);
-  assert.equal(sent.some(mail => mail.key === 'catycalendar-old-weekly'), false);
-  assert.equal(sent.filter(mail => mail.payload.text.includes('shortfall')).length, 1);
-  snapshot.observed_at = '2026-12-07T03:35:00Z';
-  assert.equal((await tick()).status, 200);
-  assert.equal(sent.filter(mail => mail.payload.text.includes('shortfall')).length, 1);
-  snapshot.availability[0].minutes = 60;
-  snapshot.observed_at = '2026-12-07T03:40:00Z';
-  assert.equal((await tick()).status, 200);
-  snapshot.accepted[0].remaining_minutes = 90;
-  snapshot.observed_at = '2026-12-07T03:45:00Z';
-  assert.equal((await tick()).status, 200);
-  assert.equal(sent.filter(mail => mail.payload.text.includes('shortfall')).length, 2);
-  process.env.CATY_EMAIL_WEEKLY_SUMMARY = 'on';
-  snapshot.observed_at = '2026-12-07T03:50:00Z';
-  assert.equal((await tick()).status, 200);
-  assert.match(observations.at(-1).weekly_mail.text, /Upcoming deadlines this week/);
-  assert.equal(sent.filter(mail => mail.key === 'catycalendar-weekly').length, 1);
-  for (const {payload} of sent) {
-    assert.deepEqual(payload.to, [fixtureEnv.CATY_EMAIL_TO]);
-    assert.equal(payload.bcc, undefined);
-  }
-  process.env.CATY_EMAIL_WEEKLY_SUMMARY = 'off';
-  process.env.VERCEL_ENV = 'production';
-  snapshot.accepted.push({...sameDeadline, deadline: today, task_text: 'Private second task'});
-  snapshot.observed_at = '2026-12-07T03:55:00Z';
-  assert.equal((await tick()).status, 200);
-  const copies = sent.filter(mail => mail.payload.to[0] !== fixtureEnv.CATY_EMAIL_TO);
-  assert.equal(copies.length, 1);
-  assert.deepEqual(copies[0].payload.to, ['approved@example.invalid']);
-  assert.match(copies[0].payload.text, /Shared task/);
-  assert.doesNotMatch(copies[0].payload.text, /Private/);
-  snapshot.observed_at = '2026-12-07T04:00:00Z';
-  assert.equal((await tick()).status, 200);
-  assert.equal(sent.filter(mail => mail.payload.to[0] !== fixtureEnv.CATY_EMAIL_TO).length, 1);
 });

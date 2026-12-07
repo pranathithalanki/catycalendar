@@ -1,5 +1,6 @@
-﻿import {projectUrl, publishableKey} from './config.mjs';
+import {projectUrl, publishableKey} from './config.mjs';
 import {addDays, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart} from './capacity.mjs';
+import {notifyDeadlineChange} from './email-notify.mjs';
 
 const root = document.querySelector('#workflow');
 const assignment = root.dataset.view === 'assignment';
@@ -126,6 +127,7 @@ function availabilityForm(availability) {
     event.preventDefault();
     perform(form, async () => {
       await client.from('calendar_availability').upsert({day: date.value, minutes: minutes.valueAsNumber}).then(result);
+      await notifyDeadlineChange(client);
       status.textContent = 'Availability updated.';
       await refresh();
     });
@@ -143,6 +145,7 @@ async function review(task, decision, effort) {
   await client.rpc('calendar_review_task', {
     task_id: task.id, decision, effort_minutes: effort ?? null
   }).then(result);
+  await notifyDeadlineChange(client);
   status.textContent = 'Task ' + decision + '.';
   await refresh();
 }

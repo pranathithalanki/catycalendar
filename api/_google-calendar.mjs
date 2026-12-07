@@ -64,7 +64,7 @@ async function connection(ownerId) {
   const rows = await db()('/rest/v1/google_calendar_connections?owner_id=eq.' + ownerId + '&select=refresh_token,access_token,expires_at');
   return rows[0] ?? null;
 }
-async function accessToken(ownerId) {
+export async function accessToken(ownerId) {
   const row = await connection(ownerId);
   if (!row) return null;
   if (Date.parse(row.expires_at) > Date.now() + 60_000) return decrypt(row.access_token);
@@ -74,6 +74,11 @@ async function accessToken(ownerId) {
   const patch = {access_token: encrypt(refreshed.access_token), expires_at: new Date(Date.now() + refreshed.expires_in * 1000).toISOString()};
   await db()('/rest/v1/google_calendar_connections?owner_id=eq.' + ownerId, {method: 'PATCH', body: patch});
   return refreshed.access_token;
+}
+
+export async function gmailAccessToken() {
+  const rows = await db()('/rest/v1/calendar_members?role=eq.owner&select=user_id');
+  return rows[0] ? accessToken(rows[0].user_id) : null;
 }
 
 function windowFor(day) {

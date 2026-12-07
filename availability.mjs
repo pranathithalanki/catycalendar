@@ -1,4 +1,5 @@
 import {mountTaskWorkspace} from './tasks.mjs';
+import {notifyDeadlineChange} from './email-notify.mjs';
 import {renderPublicWorkload, renderPublicDay} from './workload.mjs';
 
 const panel = document.querySelector('#availability-account');
@@ -276,6 +277,7 @@ editor.onsubmit = async event => {
       if (current === version && role === 'owner') message.textContent = 'Availability changed elsewhere. Review the latest values and try again.';
       return;
     }
+    await notifyDeadlineChange(client);
     await refreshPublic();
     if (current !== version) return;
     fillEditor(selectedDate);

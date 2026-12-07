@@ -9,7 +9,7 @@ export default {async fetch(request) {
     const redirectUri = configuredRedirectUri();
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({client_id: setting('CATY_GOOGLE_CLIENT_ID'), redirect_uri: redirectUri,
-      response_type: 'code', scope: 'https://www.googleapis.com/auth/calendar.events.readonly',
+      response_type: 'code', scope: 'https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/gmail.send',
       access_type: 'offline', prompt: 'consent', state: stateToken(owner.id)}).toString();
     return Response.json({url: url.href}, {headers: {'Cache-Control': 'no-store'}});
   } catch { return Response.json({message: 'Google Calendar connection is not configured.'}, {status: 503}); }

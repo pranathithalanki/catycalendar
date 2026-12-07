@@ -1,4 +1,5 @@
-﻿import {describeFeasibility, projectRequest, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart, addDays} from './capacity.mjs';
+import {describeFeasibility, projectRequest, formatEffort, planCapacity, remainingBetween, todayInCalendar, weekStart, addDays} from './capacity.mjs';
+import {notifyDeadlineChange} from './email-notify.mjs';
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -121,6 +122,7 @@ export function mountTaskWorkspace(client, user, root, cafe, availability, selec
         const signature = JSON.stringify(payload);
         if (previous?.signature !== signature) previous = {signature, id: crypto.randomUUID()};
         result(await client.rpc('submit_calendar_task', {...payload, submission_id: previous.id}));
+        await notifyDeadlineChange(client);
         previous = null;
         if (disposed) return;
         form.reset();
@@ -252,6 +254,7 @@ export function mountTaskWorkspace(client, user, root, cafe, availability, selec
     button(card, 'Delete task', async () => {
       if (!window.confirm('Delete this task?')) return;
       result(await client.rpc('delete_calendar_work_task', {task_id: task.id, expected_revision: task.revision}));
+      await notifyDeadlineChange(client);
       void refreshPublic();
       await refreshAfterWrite(message, 'Task deleted.');
     });
@@ -300,6 +303,7 @@ export function mountTaskWorkspace(client, user, root, cafe, availability, selec
         throw new Error('This task changed. Refresh tasks before trying again.');
       }
       result(response);
+      if (action !== 'decline') await notifyDeadlineChange(client);
       if (action !== 'decline') void refreshPublic();
       const confirmation = action === 'accept' ? 'Task accepted.' : action === 'decline' ? 'Task declined.' :
         value === 0 ? 'Task completed.' : 'Remaining effort saved.';
@@ -334,6 +338,7 @@ export function mountTaskWorkspace(client, user, root, cafe, availability, selec
           task_id: task.id, expected_revision: task.revision,
           description: description.value.trim(), due_date: date.value, share_title: title?.value.trim() || null
         }));
+        await notifyDeadlineChange(client);
         void refreshPublic();
         await refreshAfterWrite(message, 'Work details saved.');
       });
