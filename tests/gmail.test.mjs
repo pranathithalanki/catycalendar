@@ -179,6 +179,11 @@ test('email endpoint evaluates the committed outbox snapshot and acknowledges it
   }));
   assert.equal(response.status, 200);
   assert.match(queued.risks['task-task-one'], /Prepare the launch/);
+  assert.match(queued.risks['task-task-one'], /Hi![\s\S]*Current deadline: Monday, 7 December 2026/);
+  assert.match(queued.risks['task-task-one'], /Work remaining: 1 hour/);
+  assert.match(queued.risks['task-task-one'], /Time currently available: 0 minutes/);
+  assert.match(queued.risks['task-task-one'], /discuss a revised timeline with Pranathi/);
+  assert.equal(queued.alert_mail.subject, "We may need to adjust Prepare the launch's deadline");
   assert.equal(acknowledged, true);
 });
 
@@ -203,7 +208,44 @@ test('weekly scheduler queues the Monday summary without clearing active alert s
     headers: {Authorization: 'Bearer cron-secret-with-at-least-32-characters'}
   }));
   assert.equal(response.status, 200);
-  assert.match(queued.weekly_mail.text, /Daily|2026-12-07/);
-  assert.match(queued.weekly_mail.text, /Total available this week/);
+  assert.equal(queued.weekly_mail.subject, 'Your CatyCalendar week: Monday, 7 December 2026');
+  assert.match(queued.weekly_mail.text, /Availability by day[\s\S]*Monday, 7 December: 2 hours available/);
+  assert.match(queued.weekly_mail.text, /Available time this week: 2 hours/);
+  assert.doesNotMatch(queued.weekly_mail.text, /capacity|feasibility|shortfall|commitment threshold/i);
   assert.equal(queued.risks, null);
+});
+
+test('owner test email clearly labels the test and uses the friendly weekly update', async t => {
+  const fixture = {SUPABASE_URL: 'https://fixture.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'publishable',
+    CATY_SUPABASE_SECRET: 'server-secret', CATY_GOOGLE_TOKEN_ENCRYPTION_KEY: 'ab'.repeat(32),
+    CATY_EMAIL_TO: 'owner@example.test', CATY_SITE_URL: 'https://calendar.example.test/'};
+  const previous = Object.fromEntries(Object.keys(fixture).map(key => [key, process.env[key]]));
+  Object.assign(process.env, fixture);
+  t.after(() => Object.entries(previous).forEach(([key, value]) => value === undefined ? delete process.env[key] : process.env[key] = value));
+  const snapshot = {observed_at: '2026-12-07T03:30:00Z', availability: [{day: '2026-12-07', minutes: 90, status: 'confirmed'}], accepted: []};
+  let queued, sentRaw;
+  t.mock.method(globalThis, 'fetch', async (address, options = {}) => {
+    const url = new URL(address);
+    if (url.pathname.endsWith('/auth/v1/user')) return Response.json({id: 'owner', email_confirmed_at: '2026-01-01T00:00:00Z'});
+    if (url.pathname.endsWith('/calendar_members') && url.searchParams.has('user_id')) return Response.json([{role: 'owner'}]);
+    if (url.pathname.endsWith('/calendar_members') && url.searchParams.get('role') === 'eq.owner') return Response.json([{user_id: 'owner'}]);
+    if (url.pathname.endsWith('/google_calendar_connections')) return Response.json([
+      {access_token: encrypt('access'), refresh_token: encrypt('refresh'), expires_at: '2099-01-01T00:00:00Z'}
+    ]);
+    if (url.pathname.endsWith('/calendar_email_snapshot')) return Response.json(snapshot);
+    if (url.pathname.endsWith('/queue_calendar_email')) { queued = JSON.parse(options.body); return Response.json(null); }
+    if (url.pathname.endsWith('/claim_calendar_email')) return Response.json([{id: 'test-mail', payload: queued.weekly_mail}]);
+    if (url.pathname.endsWith('/calendar_email_queue')) return Response.json(null);
+    if (url.hostname === 'gmail.googleapis.com') { sentRaw = JSON.parse(options.body).raw; return Response.json({id: 'test-message'}); }
+    throw new Error('Unexpected request ' + url.href);
+  });
+  const {default: endpoint} = await import('../api/calendar-email.mjs');
+  const response = await endpoint.fetch(new Request('https://calendar.example.test/api/calendar-email', {
+    method: 'POST', headers: {Authorization: 'Bearer owner-session', 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'test'})
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(queued.weekly_mail.subject, '[Test] Your CatyCalendar weekly update: Monday, 7 December 2026');
+  assert.match(queued.weekly_mail.text, /Hi![\s\S]*This is a test email[\s\S]*1 hour and 30 minutes available/);
+  assert.match(queued.weekly_mail.text, /View your detailed availability: https:\/\/calendar\.example\.test\//);
+  assert.ok(sentRaw);
 });

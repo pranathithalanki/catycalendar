@@ -58,9 +58,10 @@ test('public output contains shared titles and safe aggregates only and matches 
   assert.equal(publicData.days[2].free, 20);
   assert.doesNotMatch(JSON.stringify(publicData), /Private description|assigner|created_at|"early"/);
   const summary = summarize({availability, accepted: [early, shared]}, today, 240);
-  assert.match(summary.text, /Time left after planned work  2h 20m/);
+  assert.match(summary.text, /Free time remaining this week: 2 hours and 20 minutes/);
   assert.match(summary.text, /Work due this week[\s\S]*Private description of shared work/);
-  assert.match(summary.risks['task-early'], /40m shortfall/);
+  assert.match(summary.risks['task-early'], /Work remaining: 1 hour and 40 minutes/);
+  assert.match(summary.risks['task-early'], /Time currently available: 1 hour/);
 });
 
 test('assignment endpoint validates requests, maps limits and duplicates, and returns a forecast', async t => {
