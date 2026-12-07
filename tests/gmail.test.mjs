@@ -223,7 +223,8 @@ test('owner test email clearly labels the test and uses the friendly weekly upda
   Object.assign(process.env, fixture);
   t.after(() => Object.entries(previous).forEach(([key, value]) => value === undefined ? delete process.env[key] : process.env[key] = value));
   const snapshot = {observed_at: '2026-12-07T03:30:00Z', availability: [{day: '2026-12-07', minutes: 90, status: 'confirmed'}], accepted: []};
-  let queued, sentRaw;
+  const queuedRequests = [];
+  let sentRaw;
   t.mock.method(globalThis, 'fetch', async (address, options = {}) => {
     const url = new URL(address);
     if (url.pathname.endsWith('/auth/v1/user')) return Response.json({id: 'owner', email_confirmed_at: '2026-01-01T00:00:00Z'});
@@ -233,19 +234,25 @@ test('owner test email clearly labels the test and uses the friendly weekly upda
       {access_token: encrypt('access'), refresh_token: encrypt('refresh'), expires_at: '2099-01-01T00:00:00Z'}
     ]);
     if (url.pathname.endsWith('/calendar_email_snapshot')) return Response.json(snapshot);
-    if (url.pathname.endsWith('/queue_calendar_email')) { queued = JSON.parse(options.body); return Response.json(null); }
-    if (url.pathname.endsWith('/claim_calendar_email')) return Response.json([{id: 'test-mail', payload: queued.weekly_mail}]);
+    if (url.pathname.endsWith('/queue_calendar_email')) { queuedRequests.push(JSON.parse(options.body)); return Response.json(null); }
+    if (url.pathname.endsWith('/claim_calendar_email')) return Response.json([{id: 'test-mail', payload: queuedRequests.at(-1).weekly_mail}]);
     if (url.pathname.endsWith('/calendar_email_queue')) return Response.json(null);
     if (url.hostname === 'gmail.googleapis.com') { sentRaw = JSON.parse(options.body).raw; return Response.json({id: 'test-message'}); }
     throw new Error('Unexpected request ' + url.href);
   });
   const {default: endpoint} = await import('../api/calendar-email.mjs');
-  const response = await endpoint.fetch(new Request('https://calendar.example.test/api/calendar-email', {
+  const request = () => endpoint.fetch(new Request('https://calendar.example.test/api/calendar-email', {
     method: 'POST', headers: {Authorization: 'Bearer owner-session', 'Content-Type': 'application/json'}, body: JSON.stringify({action: 'test'})
   }));
-  assert.equal(response.status, 200);
-  assert.equal(queued.weekly_mail.subject, '[Test] Your CatyCalendar weekly update: Monday, 7 December 2026');
-  assert.match(queued.weekly_mail.text, /Hi![\s\S]*This is a test email[\s\S]*1 hour and 30 minutes available/);
-  assert.match(queued.weekly_mail.text, /View your detailed availability: https:\/\/calendar\.example\.test\//);
+  assert.equal((await request()).status, 200);
+  assert.equal((await request()).status, 200);
+  assert.equal(queuedRequests.length, 2);
+  const [first, second] = queuedRequests;
+  assert.equal(first.weekly_mail.subject, '[Test] Your CatyCalendar weekly update: Monday, 7 December 2026');
+  assert.match(first.weekly_mail.text, /Hi![\s\S]*This is a test email[\s\S]*1 hour and 30 minutes available/);
+  assert.match(first.weekly_mail.text, /View your detailed availability: https:\/\/calendar\.example\.test\//);
+  assert.match(first.weekly_key, /^test-[0-9a-f-]{36}$/);
+  assert.match(second.weekly_key, /^test-[0-9a-f-]{36}$/);
+  assert.notEqual(first.weekly_key, second.weekly_key);
   assert.ok(sentRaw);
 });

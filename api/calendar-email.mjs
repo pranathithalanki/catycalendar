@@ -1,4 +1,4 @@
-import {createHash, timingSafeEqual} from 'node:crypto';
+import {createHash, randomUUID, timingSafeEqual} from 'node:crypto';
 import {api, database, rpc, setting} from './_supabase-server.mjs';
 import {sendGmail} from './_gmail.mjs';
 import {addDays, planCapacity, remainingBetween, todayInCalendar, weekStart} from '../capacity.mjs';
@@ -254,7 +254,8 @@ async function runEmail(db, mode, eventSnapshot = null) {
   const risks = mode === 'evaluate' ? Object.fromEntries(Object.entries(summary.risks).filter(([key]) => key.startsWith('task-'))) : null;
   const subject = deadlineSubject(snapshot.accepted, risks ?? {}, task => task.task_text);
   await rpc(db, 'queue_calendar_email', {
-    mail_scope: scope, weekly_key: 'week-' + summary.start, weekly_mail: weeklyMail, observed: snapshot.observed_at,
+    mail_scope: scope, weekly_key: mode === 'test' ? 'test-' + randomUUID() : 'week-' + summary.start,
+    weekly_mail: weeklyMail, observed: snapshot.observed_at,
     risks, alert_mail: {...base, subject}, alert_links: availabilityLink
   });
   const sent = await sendQueued(db, scope, ownerEmail, payload =>
